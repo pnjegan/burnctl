@@ -4,19 +4,20 @@ WHY THIS FILE EXISTS. Until 2026-11-11 there were two price tables measuring the
 same corpus (`~/.claude/projects/**/*.jsonl`) and they disagreed:
 
   1. `config.py:MODEL_PRICING` — three family keys, no source, no date.
-  2. narthex-agent-eval `scripts/agent-eval/prices.mjs` — version keys, with a
-     cited source and a date, plus one multiplier verified against a real bill.
+  2. A sibling internal project's own rate table — version keys, with a cited
+     source and a date, plus one multiplier verified against a real bill.
 
 A rate table without a date is not a fact, it is a memory. This file carries
 both: every rate below is traceable to SOURCE, and SOURCE names when it was read.
 Re-read it from the Pricing row of the bundled `claude-api` skill, or from
 platform.claude.com, before trusting any figure derived from it.
 
-NOTHING IN THIS FILE IS WIRED INTO THE SCANNER YET. See LEGACY_FAMILY_PRICING for
-what burnctl actually charges today and by how much it is wrong. Repricing is a
-data decision, not a patch: `cost_usd` is computed at scan time
-(`scanner.py:98` -> `scanner.py:205`) and persisted, so correcting the rates
-changes new rows only and leaves a visible discontinuity in the series.
+THIS IS THE TABLE `scanner.py` PRICES WITH, as of 2026-11-16. See
+LEGACY_FAMILY_PRICING for what burnctl charged before that, and by how much it
+was wrong. Repricing was a data decision, not a patch: `cost_usd` is computed at
+scan time and persisted, so rows written before the cutover still carry the old
+rates. They are identified by `sessions.cost_source IS NULL` — 79.3% of rows at
+the time of writing — and any sum spanning both populations mixes two tables.
 """
 
 SOURCE = (
@@ -26,8 +27,8 @@ SOURCE = (
     "same skill: cache read ~0.10x input, cache write (5-minute) ~1.25x input. "
     "The 1-hour cache-write factor of 2.00x and its live-bill verification "
     "(19,848 1h-cache tokens on haiku = $0.039696 of a $0.04004 bill, "
-    "2026-09-27) come from narthex-agent-eval scripts/agent-eval/prices.mjs, "
-    "which is the better-sourced of the two tables this file reconciles."
+    "2026-09-27) come from a sibling internal rate table, which is the "
+    "better-sourced of the two tables this file reconciles."
 )
 
 SOURCE_DATE = "2026-11-11"
@@ -54,7 +55,7 @@ PRICES = {
 # input. These WIN over CACHE_MULT, and they are the reason a flat multiplier is
 # not good enough: 0.10x of Opus 5.5's $4.00 input would be $0.40, but the
 # published cache-read rate is $0.20 — a flat 0.10x overstates it by 2x.
-# narthex's prices.mjs applies the flat factor and inherits exactly that error.
+# A flat-multiplier table applies 0.10x unconditionally and inherits that error.
 CACHE_READ = {
     "claude-opus-5-5":   0.20,
     "claude-sonnet-5-5": 0.20,
@@ -62,7 +63,7 @@ CACHE_READ = {
 }
 
 # Fallback multipliers, applied to a model's INPUT rate when CACHE_READ has no
-# entry for it. cache_1h is the factor narthex verified against a live bill.
+# entry for it. cache_1h is the factor verified against a live bill (see SOURCE).
 CACHE_MULT = {"cache_read": 0.10, "cache_5m": 1.25, "cache_1h": 2.00}
 
 # Haiku 5.5 is priced in two bands by prompt size. Rates above are the <=100K
@@ -123,7 +124,7 @@ def normalise_model(model):
     """Exact model ID for a raw model string, or None if it is not priced.
 
     Strips the `[1m]` cost-state suffix and a trailing `-YYYYMMDD` snapshot
-    date, matching narthex's normaliseModel so the two agree on keys. Returns
+    date, matching the sibling table's normaliser so the two agree on keys. Returns
     None rather than guessing — an unpriced model must never silently cost 0,
     and must never silently be charged as something else.
     """

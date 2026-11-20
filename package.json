@@ -71,6 +71,7 @@
     "mcp_server.py",
     "overhead_audit.py",
     "peak_hour.py",
+    "pricing.py",
     "resume_audit.py",
     "scanner.py",
     "server.py",
