@@ -15,6 +15,14 @@ project) and is deliberately NOT on this list — it is governed by a separate
 standing rule and is asserted by daily_qa.py's own guard. Adding it here would
 make this test flag that very guard.
 
+TWO SURFACES, and they are NOT the same. npm and git publish separately, and
+which one a file reaches is decided by package.json ``files``, not by the file
+being in the repo. A green tarball scan means "no maintainer names in the npm
+tarball" — it has never meant "no maintainer names published". The git surface
+is covered by the ratchet below (``GIT_BASELINE``), added 2026-11-20 after a
+count showed 17 tracked files already carrying 179 such lines on a public
+remote while this test was passing.
+
 Two modes, never a silent pass:
   * npm present  -> pack the real tarball and scan it (the true teeth).
   * npm absent   -> scan the reconstructed package.json ``files`` allow-list
@@ -48,6 +56,46 @@ MAINTAINER_NAMES = [
 ]
 WORD_BOUNDED = ["Knowl"]
 
+# ── The git surface: a RATCHET, not a clean-room assertion. ──
+# The tarball test above asserts zero. This repository's git history cannot
+# assert zero, because the names are already in it: measured 2026-11-20 with
+# the pattern set above over `git ls-files`, 17 tracked files carry 179
+# matching lines. The remote (github.com/pnjegan/burnctl) is public, so those
+# are already published; a test that merely failed on all 179 would be red
+# forever and would teach everyone to ignore it.
+#
+# So the baseline below freezes the known exposure and the test asserts it can
+# only SHRINK. A new file, or one extra line in a listed file, fails. A file
+# that drops below its number ALSO fails, asking for the baseline to be
+# tightened — otherwise genericizing work silently buys back slack for the
+# next careless paste.
+#
+# This file is excluded from its own scan: MAINTAINER_NAMES is the detector
+# definition, textually identical to what it hunts by construction. Excluding
+# the scanning session is not enough; the pattern list itself must be skipped.
+GIT_SELF_EXCLUDE = "tests/test_tarball_no_maintainer_names.py"
+
+GIT_BASELINE = {
+    ".deferred-tds-2026-04-29.md": 1,
+    "CHANGELOG.md": 79,
+    "TECH_DEBT.md": 14,
+    "burnctl-headroom-harness.md": 7,
+    "burnctl_test_runner.py": 7,
+    "docs/BUILD-STORY.md": 4,
+    "docs/LOOP-GROUND-TRUTH.md": 1,
+    "docs/PUBLISH-READINESS.md": 1,
+    "docs/SESSION-STATE.md": 11,
+    "docs/sessions/2026-04-30-handoff.md": 1,
+    "docs/sessions/2026-05-08.md": 12,
+    "docs/skill-relevance-design.md": 12,
+    "tests/test_applied_at_backfill.py": 6,
+    "tests/test_compute_delta_savings_gate.py": 6,
+    "tests/test_fix_rules_savings_gate.py": 6,
+    "tests/test_pricing_source.py": 7,
+    "tests/test_project_map_parity.py": 4,
+}
+GIT_BASELINE_DATE = "2026-11-20"
+
 
 def _patterns():
     pats = [(n, re.compile(re.escape(n), re.IGNORECASE)) for n in MAINTAINER_NAMES]
@@ -73,6 +121,43 @@ def _scan_tree(root):
             except (OSError, UnicodeError):
                 continue
     return hits
+
+
+def _git_tracked_hits():
+    """Matching-LINE count per git-tracked file, as a dict.
+
+    Lines, not hits: a line naming two projects counts once, so the number is
+    stable against someone rewording a sentence that already leaked. Returns
+    None if git is unavailable or this is not a work tree — the caller skips
+    rather than passing silently.
+    """
+    git = shutil.which("git")
+    if not git:
+        return None
+    try:
+        out = subprocess.run([git, "ls-files", "-z"], cwd=REPO,
+                             capture_output=True, text=True, timeout=60)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    if out.returncode != 0:
+        return None
+
+    pats = _patterns()
+    counts = {}
+    for rel in (f for f in out.stdout.split("\0") if f):
+        if rel == GIT_SELF_EXCLUDE:
+            continue
+        try:
+            with open(os.path.join(REPO, rel), "r", errors="replace") as fh:
+                n = 0
+                for line in fh:
+                    if any(pat.search(line) for _name, pat in pats):
+                        n += 1
+        except (OSError, UnicodeError):
+            continue
+        if n:
+            counts[rel] = n
+    return counts
 
 
 def _pack_tarball(dest):
@@ -158,6 +243,79 @@ class TestTarballNoMaintainerNames(unittest.TestCase):
             )
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_git_tracked_names_only_shrink(self):
+        """The git surface, which the tarball scan does NOT cover.
+
+        `tests/` is not in package.json `files[]`, so nothing here reaches npm
+        — but the git remote is public, and that is where the names are. This
+        asserts the exposure never grows, and that shrinking it is recorded.
+        """
+        counts = _git_tracked_hits()
+        if counts is None:
+            self.skipTest("git unavailable or not a work tree")
+
+        # Not a no-op: the baseline's biggest file must still be readable.
+        self.assertIn(
+            "CHANGELOG.md", counts,
+            "git scan found no hits in CHANGELOG.md, which the "
+            f"{GIT_BASELINE_DATE} baseline records as having 79 — the scan is "
+            "reading nothing, or the file moved. Fix the scan before trusting "
+            "a pass.")
+
+        appeared = sorted(set(counts) - set(GIT_BASELINE))
+        grew = sorted((f, GIT_BASELINE[f], counts[f]) for f in counts
+                      if f in GIT_BASELINE and counts[f] > GIT_BASELINE[f])
+        shrank = sorted((f, GIT_BASELINE[f], counts.get(f, 0))
+                        for f in GIT_BASELINE if counts.get(f, 0) < GIT_BASELINE[f])
+
+        problems = []
+        if appeared:
+            problems.append(
+                "A maintainer project name entered a tracked file that had "
+                "none. This repo's remote is PUBLIC and backup_master.sh "
+                "pushes the current branch nightly, unreviewed:\n"
+                + "\n".join("  NEW   %s  (%d lines)" % (f, counts[f])
+                            for f in appeared))
+        if grew:
+            problems.append(
+                "Maintainer-name lines increased:\n"
+                + "\n".join("  GREW  %s  %d -> %d" % (f, was, now)
+                            for f, was, now in grew))
+        if shrank:
+            problems.append(
+                "Exposure shrank, which is good — now tighten GIT_BASELINE to "
+                "the new numbers so the slack is not silently available to the "
+                "next careless paste:\n"
+                + "\n".join("  DOWN  %s  %d -> %d" % (f, was, now)
+                            for f, was, now in shrank))
+
+        self.assertEqual(
+            problems, [],
+            "\n\n" + "\n\n".join(problems)
+            + f"\n\nBaseline frozen {GIT_BASELINE_DATE}: "
+            f"{len(GIT_BASELINE)} files, {sum(GIT_BASELINE.values())} lines. "
+            "This is a ratchet: the number may fall, never rise. Genericizing "
+            "the history is a separate, human-owned decision — see "
+            "docs/goals/GENERICIZE-PROJECT-MAP.md.")
+
+    def test_git_baseline_is_not_a_blanket_exemption(self):
+        """The ratchet must not quietly become an allow-everything list.
+
+        A baseline that grew to cover the whole repo, or whose paths no longer
+        exist, is an exemption wearing a measurement's clothes.
+        """
+        self.assertTrue(GIT_BASELINE, "GIT_BASELINE must not be empty")
+        missing = [f for f in GIT_BASELINE
+                   if not os.path.isfile(os.path.join(REPO, f))]
+        self.assertEqual(
+            missing, [],
+            "GIT_BASELINE lists paths that no longer exist, so their entries "
+            f"can never be retired: {missing}")
+        self.assertNotIn(
+            GIT_SELF_EXCLUDE, GIT_BASELINE,
+            "the detector's own file is excluded from the scan, so it must not "
+            "also carry a baseline entry")
 
     def test_name_list_is_nonempty_and_deduped(self):
         # A defensive regression: keeps the teeth from being neutered by an
