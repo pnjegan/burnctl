@@ -79,7 +79,7 @@ PROMPT_BAND_OVERRIDES = {
 
 # ─── What burnctl actually charges today ──────────────────────────────────
 #
-# `config.py:MODEL_PRICING`, verbatim. `scanner.py:75 normalize_model()` maps
+# `config.py:MODEL_PRICING`, verbatim. `scanner.py normalize_model()` maps
 # every model string onto one of these three keys and discards the version, so
 # an Opus 5.5 session ($4/$20) and an Opus 5 session ($5/$25) are both billed at
 # the single "claude-opus" rate below. Unrecognised models — Fable included, at a

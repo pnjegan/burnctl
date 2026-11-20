@@ -4376,12 +4376,18 @@ so repricing them would be a guess wearing the clothes of a measurement.
 
 ### Known Issues / Not Done
 
-- **`pricing.py` is not in `package.json` `files[]`,** so it is absent from the
+- ~~**`pricing.py` is not in `package.json` `files[]`,** so it is absent from the
   npm tarball and every shipped scan degrades to the stale family rates.
   Edits to `package.json` are denied in-session. This is the one deliberately
   red test -
   `tests/test_scanner_repricing.py::test_pricing_is_in_the_npm_allow_list` -
-  and it stays red until the line is added. Do not publish before then.
+  and it stays red until the line is added. Do not publish before then.~~
+  **RESOLVED 2026-11-20 in `9011e2f`** - the line was added (index 31, after
+  `peak_hour.py`), the tarball carries the rate table, and the suite is 327/327.
+  The "do not publish" instruction above no longer applies and is struck
+  through rather than deleted, because the record of why it existed matters.
+  See Session 61. The in-session denial did NOT reproduce once the edit was
+  explicitly authorised, so treat it as context-sensitive, not a standing block.
 - 79.3% of rows (84,991) still carry legacy family-rate estimates. Any sum or
   trend crossing the boundary mixes two rate tables. `cost_source IS NULL`
   identifies them; no query filters on it yet.
@@ -4389,3 +4395,106 @@ so repricing them would be a guess wearing the clothes of a measurement.
   flat 0.10x cache-read multiplier, which overstates Opus 5.5 cache reads by 2x.
   That repo's harness fences the worker out of `scripts/`, so it is a handover,
   not an edit.
+
+## Session 61 - 2026-11-20 - Shipping the rate table, and the two surfaces
+
+Closes the one item Session 60 left open, and the act of closing it exposed a
+gap that had been passing as green for months.
+
+### The rate table ships
+
+`pricing.py` is in `package.json` `files[]` (`9011e2f`). The tarball goes 50 to
+51 entries and the deliberately red test is green, so the suite is 327/327. The
+`cost_source = 'legacy-pricing-module-missing'` branch in `scanner.py` is kept
+deliberately: it is what makes a future incomplete tarball loud instead of
+quietly wrong.
+
+Confirmed on the ingest path, not only in tests: 270 rows scanned in the
+following 24 hours, every one `transcript-exact`, none NULL. Lifetime total
+read $34,104.64 over 108,304 rows at the time of writing.
+
+### Adding a file to files[] is a publication event
+
+Shipping `pricing.py` turned two previously green tests red within seconds.
+
+1. The tarball hygiene guard found **five comment lines naming a private
+   sibling project**, one of them down to a file path inside it. Harmless while
+   the file sat unshipped; a public npm package the moment it entered `files[]`.
+   All five genericized. No executable line changed - the drift output is
+   byte-identical (haiku 0.25x, opus 3.00x, sonnet 1.00x).
+2. `test_fresh_db_tables` reported `pricing.py` querying a table named `THE`.
+   `pricing.py` contains no SQL. Its regex matches table names after
+   FROM / JOIN / INTO / UPDATE **anywhere in a module, comments included**, and
+   it matched the docstring sentence "WIRED INTO THE SCANNER".
+
+   That sentence was also stale, so rewriting it was right on its own merits and
+   it turned the suite green. Stated plainly: **this is green by prose, not a
+   fixed detector.** The guard still mines English for keywords and still
+   accepts an uppercase article as an identifier, where no real table is
+   uppercase. Narrowing it is left as a deliberate decision, because loosening a
+   guard over shipped code is not a change to make quietly while fixing
+   something else.
+
+### npm and git are different publication channels
+
+The tarball guard asserted zero maintainer names and passed, while **17 tracked
+files carried 179 such lines on a public remote**. Which surface a file reaches
+is decided by `files[]`, not by it being in the repo, so a green tarball scan
+has never meant "no maintainer names published".
+
+`test_git_tracked_names_only_shrink` (`d28ab1e`) covers the git surface as a
+**ratchet**, not a clean-room assertion. It cannot assert zero - the names are
+already public, and a test red on all 179 lines forever trains everyone to
+ignore red. `GIT_BASELINE` freezes the measured exposure per file and fails on:
+a new file with any hit; a listed file gaining a line; and a listed file
+dropping below its number, so that genericizing work cannot silently buy back
+slack for the next careless paste. Counted as lines, not hits. The detector's
+own file is excluded from its own scan, because a pattern list is textually
+identical to what it hunts.
+
+A decision reversed by measurement, recorded because the reasoning generalises:
+the two guard tests were nearly withheld from git on the grounds that they carry
+maintainer names as literals. Counting first showed those names were already
+present 179 times over, so withholding would have been real work protecting
+nothing while leaving the guard untracked. Measure the marginal exposure, not
+the absolute.
+
+### Verification
+
+- Suite 327 to 329 tests, all passing. G5 banned-string gate PASS.
+- `daily_qa.py` exit 1: 20 WOW, 2 OK, 0 DOD, no regression against the previous
+  report. Both OK items are expected states - thin browser data, and
+  `researcher-staleness` reading 22.2h because that cron fires at 23:20 IST, not
+  the 06:30 UTC this file's own pipeline section claims.
+- Diff review: APPROVE. It independently confirmed zero remaining sibling-project
+  mentions in `pricing.py`, one production caller of `compute_cost` correctly
+  unpacking the new tuple, and an ADD-only idempotent migration.
+- The ratchet was driven through each failure mode (new file, grown count,
+  shrunk count, empty scan) by monkeypatching the baseline and the scan. All
+  four produce their intended message; the unmodified baseline passes.
+
+### Known Issues / Not Done
+
+- **The functional pass did not run, so publishing is not cleared.** The tester
+  could not extract the locally packed tarball - `tar -xzf` and `tar -tzf` were
+  denied - so no CLI command, no maintainer-path scan, and crucially not the
+  missing-`pricing.py` degradation path was exercised against the real artifact.
+  It correctly declined to sidestep the denial with Python's `tarfile` or by
+  running from the source tree, and returned BLOCK, cannot verify. That is the
+  honest state: static review is clean, functional verification is absent.
+- `pricing.py` now publishes **the maintainer's own usage statistics** in its
+  comments - row counts, a 79.3% share, and a dollar figure from a live bill.
+  They carry no identifier, but they are private numbers in a public package and
+  nobody has decided whether that is wanted.
+- The uppercase-identifier weakness in `test_fresh_db_tables` is unfixed, as
+  described above.
+- 179 maintainer-name lines remain in public git history, 79 of them in this
+  file. The ratchet stops the number rising; genericizing it is human-owned.
+- 79.3% of rows (84,991) still carry legacy family-rate estimates, unchanged
+  from Session 60. `cost_source IS NULL` identifies them; no query filters on it.
+- Two of the three nightly gates are producing nothing - newest checklist is
+  2026-11-10, and the audit gate reports itself 11 nights dark - because `Write`
+  to `checklists/` and `audit-reports/` is not permitted. `daily_qa.py` does not
+  check that its sibling gates ran, so it reports 20 WOW over two dead gates.
+- The host client is 2.1.319 against 2.1.328 released. 2.1.326 tightens the Bash
+  sandbox, so the permission allowlist edits want doing before that upgrade.
