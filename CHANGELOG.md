@@ -4482,10 +4482,14 @@ the absolute.
   It correctly declined to sidestep the denial with Python's `tarfile` or by
   running from the source tree, and returned BLOCK, cannot verify. That is the
   honest state: static review is clean, functional verification is absent.
-- `pricing.py` now publishes **the maintainer's own usage statistics** in its
+- `pricing.py` publishes **the maintainer's own usage statistics** in its
   comments - row counts, a 79.3% share, and a dollar figure from a live bill.
-  They carry no identifier, but they are private numbers in a public package and
-  nobody has decided whether that is wanted.
+  They carry no identifier, but they are private numbers in a public package.
+  **Decided 2026-11-20: they stay.** Raised by the diff reviewer, put to the
+  maintainer, answered "leave them". Not an oversight and not a finding - do
+  not re-flag it. They are also what makes the rate table auditable: a figure
+  traceable to a dated real invoice is the reason this file exists rather than
+  a remembered table. Revisit only if the maintainer says so.
 - The uppercase-identifier weakness in `test_fresh_db_tables` is unfixed, as
   described above.
 - 179 maintainer-name lines remain in public git history, 79 of them in this
