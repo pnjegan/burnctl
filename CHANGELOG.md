@@ -4276,3 +4276,116 @@ v4.5.5 hotfix-on-hotfix), plus a full-day narrative at
 - Backup filenames still read `claudash-db-hourly-*`. These are host artifacts,
   not burnctl user-visible output, so auditor Check 3 does not apply; renaming
   would orphan the existing Drive copies.
+
+---
+
+## Session 60 - 2026-11-16 - Reprice from the transcripts
+
+Route (c) of the repricing decision opened in Session 59. `cost_usd` is no
+longer derived from a three-family rate table with no source and no date.
+
+### What the measurement corrected about Session 59's own claim
+
+Session 59 reported the cost figures as 2.91x - 5.14x overstated, and described
+the error as uniformly an overstatement. Joining 22,172 rows back to their
+transcripts shows both halves of that were wrong.
+
+The magnitude is **2.53x**, not 3-5x. The range came from assuming each legacy
+family key stood in for the newest model in its family. The corpus disagrees:
+the modal opus is `claude-opus-5`, and 4,945 rows ran `claude-opus-4-8`.
+
+The direction is not uniform. 3,572 of the 22,172 repriced rows got MORE
+expensive:
+
+| stored as | really was | rows | drift |
+|---|---|---|---|
+| claude-opus | opus-5 / 4-8 / 4-7 | 16,863 | 3.00x over |
+| claude-sonnet | sonnet-4-6 | 3,539 | already correct |
+| claude-sonnet | sonnet-5-5 | 1,580 | 1.10x over |
+| claude-haiku | haiku-4-5 | 141 | 0.25x, i.e. 4x UNDER |
+
+The aggregate overstates only because opus dominates the spend. Stated per
+model, burnctl was over-charging opus and under-charging haiku, and
+`pricing.py`'s own test had asserted the drift could only run one way - which
+is how the haiku half stayed invisible. That test now asserts both directions.
+
+### A second defect, found by an assert rather than by looking
+
+The first apply attempt rolled back on a post-write assert: "3,572 repriced
+rows got MORE expensive". The assert was mine and it encoded my own premise.
+Chasing it found a real defect: `config.MODEL_PRICING` holds ONE `cache_write`
+rate per family, so it cannot express a 1-hour cache write (2.00x input) as
+distinct from a 5-minute one (1.25x). This corpus uses 1h writes heavily, so
+every one of them had been billed at the 5m rate - a 1.6x under-charge on that
+component, and the entire reason sonnet-4-6 rows moved at all.
+
+### Coverage
+
+`~/.claude/projects` is a rolling 30-day window; the oldest live transcript is
+2026-10-16. Three further corpora were found on disk and unioned in: a
+2026-07-02 hardening snapshot (527 files, 2026-05-28 to 07-02 - the other three
+snapshots beside it are byte-identical), `/root/.claude-20/projects` (31 files),
+and a homunculus copy (no usage rows).
+
+Joined on `(session_id, request_id)`, with a token-quadruple fingerprint
+fallback for the rows whose requestId was never stored - 1,971 rows recovered,
+zero ambiguous matches.
+
+| | rows | stored | repriced |
+|---|---|---|---|
+| repriced from transcripts | 22,172 | $7,037.26 | $2,785.17 |
+| no transcript survives | 84,991 | $31,185.40 | unchanged |
+
+`SUM(cost_usd)` moved $38,222.66 to $33,970.57. Months 2026-03, -04, -08 and
+-09 have zero transcript coverage, and 35,636 rows store no requestId at all,
+so 79.3% of rows still carry the legacy estimate. That remainder is deliberately
+left alone: the per-month model mix for the uncovered months was never observed,
+so repricing them would be a guess wearing the clothes of a measurement.
+
+### Changed
+
+- `pricing.py` - `LEGACY_FAMILY_ASSUMED_AS` corrected from "newest in family"
+  to the measured modal model per family. Added `LEGACY_CACHE_WRITE_IS_TTL_BLIND`
+  and rewrote `legacy_drift()`'s contract to be explicitly bidirectional.
+- `scanner.py` - `compute_cost()` now returns `(cost, source)` and takes
+  `model_raw`, `cache_5m`, `cache_1h`. Prices from the exact model ID via
+  `pricing.cost_of()`, splits cache creation by requested TTL from
+  `usage.cache_creation`, and falls back to the family table only for an
+  unpriceable model. `import pricing` is wrapped: a tarball without it degrades
+  rather than crashing, and says so via `cost_source`.
+- `db.py` - three ADD-only columns: `cost_usd_legacy` (the pre-reprice value,
+  so the whole operation is reversible), `model_exact`, `cost_source`.
+  `model` deliberately still holds the family key, because every downstream
+  query groups on it.
+- `tests/test_scanner_repricing.py` - new, 16 tests.
+- `tests/test_pricing_source.py` - revised; the one-directional drift test
+  replaced by one that pins both directions.
+
+### Verification
+
+- Suite 324 to 327 tests. 326 pass, 1 fails on purpose (below).
+- G5 banned-string gate PASS.
+- Write ran under the state gate: backup first
+  (`data/usage.db.reprice-20261116_104612`), single transaction, five post-write
+  asserts, read-back by primary key from a fresh connection. The scanner was
+  stopped for the write and restarted via `deploy.sh`; `/api/health` confirms
+  4.5.9.
+- Post-restart the live scanner wrote 27 new rows, all `transcript-exact` -
+  the wiring works on the ingest path, not just in tests.
+- `burnrate` and `block` both render against the repriced data.
+
+### Known Issues / Not Done
+
+- **`pricing.py` is not in `package.json` `files[]`,** so it is absent from the
+  npm tarball and every shipped scan degrades to the stale family rates.
+  Edits to `package.json` are denied in-session. This is the one deliberately
+  red test -
+  `tests/test_scanner_repricing.py::test_pricing_is_in_the_npm_allow_list` -
+  and it stays red until the line is added. Do not publish before then.
+- 79.3% of rows (84,991) still carry legacy family-rate estimates. Any sum or
+  trend crossing the boundary mixes two rate tables. `cost_source IS NULL`
+  identifies them; no query filters on it yet.
+- The narthex-agent-eval table (`scripts/agent-eval/prices.mjs`) still applies a
+  flat 0.10x cache-read multiplier, which overstates Opus 5.5 cache reads by 2x.
+  That repo's harness fences the worker out of `scripts/`, so it is a handover,
+  not an edit.

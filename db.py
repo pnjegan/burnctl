@@ -168,6 +168,23 @@ def init_db():
         # NULL on rows ingested before this column existed or when the JSONL
         # carries neither field (no dedup possible — legacy behavior).
         ("request_id", "TEXT"),
+        # v5.0 — repricing provenance. cost_usd used to be computed from
+        # config.MODEL_PRICING, a three-family table with no source and no
+        # date that had drifted to Claude 3-era rates; scanner.normalize_model
+        # also discarded the model VERSION before the row was written, so an
+        # Opus 4.8 session and an Opus 5 session were billed identically.
+        #   cost_usd_legacy — the pre-reprice value, kept so any reprice is
+        #                     reversible. NULL on rows never repriced.
+        #   model_exact     — the full model ID recovered from the transcript
+        #                     (`model` still holds the family key, because
+        #                     every downstream query groups on it).
+        #   cost_source     — how cost_usd was derived: 'transcript-exact',
+        #                     'transcript-fingerprint', or NULL for a row
+        #                     still carrying the legacy family-rate estimate.
+        # See pricing.py for the rate table and its provenance.
+        ("cost_usd_legacy", "REAL"),
+        ("model_exact", "TEXT"),
+        ("cost_source", "TEXT"),
     ]:
         if not _column_exists(conn, "sessions", col):
             conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} {typedef}")
@@ -1060,8 +1077,9 @@ def insert_session(conn, row):
                 input_tokens, output_tokens, cache_read_tokens,
                 cache_creation_tokens, cost_usd, source_path,
                 compaction_detected, tokens_before_compact, tokens_after_compact,
-                is_subagent, parent_session_id, inferred_project, request_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                is_subagent, parent_session_id, inferred_project, request_id,
+                model_exact, cost_source)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 row["session_id"], row["timestamp"], row["project"],
                 row["account"], row["model"], row["input_tokens"],
@@ -1075,6 +1093,8 @@ def insert_session(conn, row):
                 row.get("parent_session_id"),
                 row.get("inferred_project"),
                 row.get("request_id"),
+                row.get("model_exact"),
+                row.get("cost_source"),
             ),
         )
         return conn.total_changes > 0

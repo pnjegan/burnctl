@@ -93,14 +93,30 @@ LEGACY_FAMILY_PRICING = {
     "claude-haiku":  {"input": 0.25,  "output": 1.25,  "cache_read": 0.025, "cache_write": 0.30},
 }
 
-# Which current model each legacy family key is most likely standing in for, so
-# the drift factor below compares like with like. Chosen as the newest model in
-# that family, since that is what recent sessions actually ran.
+# Which model each legacy family key was really standing in for. MEASURED on
+# 2026-11-16, not assumed: 22,172 DB rows were joined back to their transcripts
+# by (session_id, request_id) and the exact model ID read off. The modal model
+# per family was:
+#
+#   claude-opus    -> claude-opus-5      11,758 rows  (then opus-4-8 4,945, opus-4-7 160)
+#   claude-sonnet  -> claude-sonnet-4-6   3,539 rows  (then sonnet-5-5 1,580, sonnet-5 25)
+#   claude-haiku   -> claude-haiku-4-5      141 rows  (then haiku-5-5 24)
+#
+# An earlier version of this file guessed the NEWEST model in each family
+# instead. That guess made the drift look uniformly like an overstatement,
+# which is wrong: see legacy_drift() below.
 LEGACY_FAMILY_ASSUMED_AS = {
-    "claude-opus":   "claude-opus-5-5",
-    "claude-sonnet": "claude-sonnet-5-5",
-    "claude-haiku":  "claude-haiku-5-5",
+    "claude-opus":   "claude-opus-5",
+    "claude-sonnet": "claude-sonnet-4-6",
+    "claude-haiku":  "claude-haiku-4-5",
 }
+
+# The legacy table has ONE cache_write rate per family, so it cannot express a
+# 1-hour cache write (2.00x input) as distinct from a 5-minute one (1.25x).
+# Every 1-hour write was therefore charged at the 5-minute rate — a 1.6x
+# UNDER-charge on that component, and the reason sonnet-4-6 rows got dearer
+# when repriced even though their input/output/cache_read rates were identical.
+LEGACY_CACHE_WRITE_IS_TTL_BLIND = True
 
 
 def normalise_model(model):
@@ -157,8 +173,21 @@ def cost_of(model, tokens):
 def legacy_drift():
     """How wrong the live family rates are, per family.
 
-    Returns {family: {field: factor}} where factor > 1 means burnctl currently
-    charges MORE than the published rate for the model it is standing in for.
+    Returns {family: {field: factor}} where factor > 1 means burnctl charged
+    MORE than the published rate for the model that family was standing in
+    for, and factor < 1 means it charged LESS.
+
+    The drift runs BOTH WAYS, which is the part that is easy to get wrong:
+
+      opus   — charged 3.00x too much (a $15 input against a real $5)
+      sonnet — exactly right on input/output/cache_read (the legacy $3/$15
+               happens to match sonnet-4-6), so the only error on those rows
+               is the TTL-blind cache write above
+      haiku  — charged 0.25x, i.e. FOUR TIMES TOO LITTLE (a $0.25 input
+               against a real $1.00 for haiku-4-5)
+
+    So "burnctl overstates cost" is true of the aggregate only because opus
+    dominates the spend. Per model it is not a single direction.
     """
     out = {}
     for family, legacy in LEGACY_FAMILY_PRICING.items():

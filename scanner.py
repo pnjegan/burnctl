@@ -7,6 +7,16 @@ import threading
 from datetime import datetime, timezone
 
 from config import UNKNOWN_PROJECT, MODEL_PRICING
+
+# pricing.py holds the dated, sourced, version-keyed rate table. It must be in
+# package.json `files` or it is absent from the npm tarball; a hard import here
+# would then crash every shipped command. Degrade instead of crashing — but
+# NAME the degradation in cost_source, because a tool that silently falls back
+# to a stale rate table is the exact failure this module was fixing.
+try:
+    import pricing as pricing_table
+except ImportError:  # pragma: no cover - only when the tarball is incomplete
+    pricing_table = None
 from db import (
     get_conn, insert_session, get_accounts_config, get_project_map_config,
     insert_lifecycle_event, insert_mcp_warning,
@@ -94,14 +104,60 @@ def resolve_project(folder_path, project_map=None):
     return UNKNOWN_PROJECT, "personal_max"
 
 
-def compute_cost(model, input_tokens, output_tokens, cache_read, cache_create):
-    pricing = MODEL_PRICING.get(model, MODEL_PRICING["claude-sonnet"])
+def compute_cost(model, input_tokens, output_tokens, cache_read, cache_create,
+                 model_raw=None, cache_5m=None, cache_1h=None):
+    """Cost for one billed request, in USD.
+
+    Returns (cost, source). `source` is 'transcript-exact' when the full model
+    ID was priced from pricing.py, or None when we fell back to the legacy
+    family table in config.MODEL_PRICING.
+
+    Two reasons the published rate is preferred over the family table:
+
+    1. The family table carries Claude 3-era rates (opus $15/$75 against a
+       real $5/$25) and `normalize_model` discards the version, so Opus 4.8
+       and Opus 5 were billed identically.
+    2. It has a SINGLE cache_write rate and therefore cannot express a 1-hour
+       cache write, which costs 2.00x input against the 5-minute 1.25x. This
+       corpus uses 1-hour writes heavily, so those rows were UNDER-charged
+       even where the input/output rates happened to agree.
+
+    The fallback is deliberate rather than a zero: an unpriced model must keep
+    producing a number, or it silently disappears from every cost report.
+    """
+    if pricing_table is None:
+        # The rate table did not ship. Fall back, and say so, so the row is
+        # identifiable later instead of passing as a measured figure.
+        rates = MODEL_PRICING.get(model, MODEL_PRICING["claude-sonnet"])
+        cost = 0.0
+        cost += (input_tokens / 1_000_000) * rates["input"]
+        cost += (output_tokens / 1_000_000) * rates["output"]
+        cost += (cache_read / 1_000_000) * rates["cache_read"]
+        cost += (cache_create / 1_000_000) * rates["cache_write"]
+        return round(cost, 8), "legacy-pricing-module-missing"
+
+    if model_raw:
+        tokens = {
+            "input": input_tokens,
+            "output": output_tokens,
+            "cache_read": cache_read,
+        }
+        if cache_5m is None and cache_1h is None:
+            tokens["cache_5m"] = cache_create
+        else:
+            tokens["cache_5m"] = cache_5m or 0
+            tokens["cache_1h"] = cache_1h or 0
+        exact = pricing_table.cost_of(model_raw, tokens)
+        if exact is not None:
+            return round(exact, 8), "transcript-exact"
+
+    rates = MODEL_PRICING.get(model, MODEL_PRICING["claude-sonnet"])
     cost = 0.0
-    cost += (input_tokens / 1_000_000) * pricing["input"]
-    cost += (output_tokens / 1_000_000) * pricing["output"]
-    cost += (cache_read / 1_000_000) * pricing["cache_read"]
-    cost += (cache_create / 1_000_000) * pricing["cache_write"]
-    return round(cost, 8)
+    cost += (input_tokens / 1_000_000) * rates["input"]
+    cost += (output_tokens / 1_000_000) * rates["output"]
+    cost += (cache_read / 1_000_000) * rates["cache_read"]
+    cost += (cache_create / 1_000_000) * rates["cache_write"]
+    return round(cost, 8), None
 
 
 def parse_timestamp(ts_str):
@@ -187,11 +243,25 @@ def _parse_line(line):
     cache_read = _to_int(usage.get("cache_read_input_tokens"))
     cache_create = _to_int(usage.get("cache_creation_input_tokens"))
 
+    # Claude Code splits cache creation by requested TTL. A 1-hour write costs
+    # 2.00x input against the 5-minute 1.25x, so collapsing the two under-bills
+    # every 1-hour write. Absent on older lines, where cache_create is treated
+    # as 5-minute (its historical meaning).
+    cache_split = usage.get("cache_creation")
+    cache_5m = cache_1h = None
+    if isinstance(cache_split, dict):
+        cache_5m = _to_int(cache_split.get("ephemeral_5m_input_tokens"))
+        cache_1h = _to_int(cache_split.get("ephemeral_1h_input_tokens"))
+
     if input_tokens == 0 and output_tokens == 0:
         return None
 
     model = normalize_model(model_raw)
-    cost = compute_cost(model, input_tokens, output_tokens, cache_read, cache_create)
+    cost, cost_source = compute_cost(
+        model, input_tokens, output_tokens, cache_read, cache_create,
+        model_raw=model_raw, cache_5m=cache_5m, cache_1h=cache_1h)
+    model_exact = (pricing_table.normalise_model(model_raw)
+                   if pricing_table is not None else None)
 
     return {
         "session_id": session_id,
@@ -203,6 +273,8 @@ def _parse_line(line):
         "cache_read_tokens": cache_read,
         "cache_creation_tokens": cache_create,
         "cost_usd": cost,
+        "model_exact": model_exact,
+        "cost_source": cost_source,
         "compaction_detected": 0,
         "tokens_before_compact": None,
         "tokens_after_compact": None,

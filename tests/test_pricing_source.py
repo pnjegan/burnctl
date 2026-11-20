@@ -181,23 +181,66 @@ class TestLegacyDrift(unittest.TestCase):
             with self.subTest(model=model_id):
                 self.assertIn(model_id, pricing.PRICES)
 
-    def test_drift_is_an_overstatement_not_an_understatement(self):
-        """Every live family rate is currently higher than the published one.
+    def test_drift_runs_in_both_directions(self):
+        """The drift is NOT uniformly an overstatement, and that matters.
 
-        Pinned deliberately: if a future table makes burnctl UNDER-report, that
-        is a different and more dangerous failure and should break this test.
+        An earlier version of this file mapped each family to the NEWEST model
+        in it and concluded burnctl over-charged everywhere. Joining 22,172
+        rows back to their transcripts on 2026-11-16 showed otherwise: opus was
+        charged 3x too much, haiku 4x too little. "burnctl overstates cost" is
+        only true of the aggregate, and only because opus dominates the spend.
         """
-        for family, info in pricing.legacy_drift().items():
-            for field, factor in info["factors"].items():
-                with self.subTest(family=family, field=field):
-                    self.assertIsNotNone(factor)
-                    self.assertGreater(factor, 1.0)
+        factors = pricing.legacy_drift()
+        self.assertGreater(factors["claude-opus"]["factors"]["input"], 1.0,
+                           "opus was over-charged")
+        self.assertLess(factors["claude-haiku"]["factors"]["input"], 1.0,
+                        "haiku was UNDER-charged; a one-directional "
+                        "assumption here is how that stayed invisible")
 
-    def test_opus_cache_read_drift_is_the_worst_of_them(self):
-        """96%+ of burnctl's tokens are cache reads, so this factor dominates."""
+    def test_opus_drift_is_exactly_threefold(self):
+        """Measured: a $15 legacy input against Opus 5's published $5.
+
+        96%+ of burnctl's tokens are cache reads, so the cache_read factor is
+        the one that moves the total; for opus it is the same 3.00x.
+        """
         factors = pricing.legacy_drift()["claude-opus"]["factors"]
-        self.assertAlmostEqual(factors["cache_read"], 7.50, places=2)
-        self.assertGreater(factors["cache_read"], factors["input"])
+        for field in ("input", "output", "cache_read", "cache_write"):
+            with self.subTest(field=field):
+                self.assertAlmostEqual(factors[field], 3.00, places=2)
+
+    def test_sonnet_family_rate_was_already_correct(self):
+        """The legacy $3/$15 matches sonnet-4-6 exactly.
+
+        So repriced sonnet rows move only because of the TTL-blind cache
+        write, not because of the input/output rates. Pinned so nobody
+        "fixes" the sonnet family rate and silently changes those rows.
+        """
+        factors = pricing.legacy_drift()["claude-sonnet"]["factors"]
+        for field in ("input", "output", "cache_read", "cache_write"):
+            with self.subTest(field=field):
+                self.assertAlmostEqual(factors[field], 1.00, places=2)
+
+    def test_legacy_cache_write_is_ttl_blind(self):
+        """One cache_write rate per family cannot express a 1-hour write.
+
+        A 1h write is 2.00x input, a 5m write 1.25x, so a TTL-blind table
+        under-charges every 1h write by 1.6x. This corpus uses 1h writes
+        heavily, which is why sonnet rows got DEARER on reprice.
+        """
+        self.assertTrue(pricing.LEGACY_CACHE_WRITE_IS_TTL_BLIND)
+        five = pricing.cache_write_rate("claude-sonnet-4-6", "5m")
+        hour = pricing.cache_write_rate("claude-sonnet-4-6", "1h")
+        self.assertAlmostEqual(hour / five, 1.6, places=4)
+        self.assertEqual(MODEL_PRICING["claude-sonnet"]["cache_write"], five,
+                         "the legacy table charges the 5m rate for both TTLs")
+
+    def test_assumed_models_are_the_measured_modal_ones(self):
+        """Pinned to the 2026-11-16 transcript join, not to the newest model."""
+        self.assertEqual(pricing.LEGACY_FAMILY_ASSUMED_AS, {
+            "claude-opus":   "claude-opus-5",
+            "claude-sonnet": "claude-sonnet-4-6",
+            "claude-haiku":  "claude-haiku-4-5",
+        })
 
 
 class TestReconciliationWithNarthex(unittest.TestCase):

@@ -39,7 +39,7 @@ Generated at commit `7c9adbf` on 2026-11-09.
 | [`lifecycle_events`](#lifecycle_events) | 8 | `db.py` |
 | [`mcp_warnings`](#mcp_warnings) | 9 | `db.py` |
 | [`scan_state`](#scan_state) | 4 | `db.py` |
-| [`sessions`](#sessions) | 31 | `db.py` |
+| [`sessions`](#sessions) | 34 | `db.py` |
 | [`settings`](#settings) | 4 | `db.py` |
 | [`waste_events`](#waste_events) | 10 | `db.py` |
 | [`window_burns`](#window_burns) | 8 | `db.py` |
@@ -428,8 +428,39 @@ Created in `db.py`.
 | `prompt_quality` | TEXT | migration in `db.py` |
 | `inferred_project` | TEXT | migration in `db.py` |
 | `request_id` | TEXT | migration in `db.py` |
+| `cost_usd_legacy` | REAL | migration in `db.py` |
+| `model_exact` | TEXT | migration in `db.py` |
+| `cost_source` | TEXT | migration in `db.py` |
 
 Table constraints: `UNIQUE(session_id, timestamp, model)`
+
+### Cost provenance columns
+
+`cost_usd` was computed at scan time from `config.MODEL_PRICING`, a
+three-family table that had drifted to Claude 3-era rates, after
+`scanner.normalize_model` had already discarded the model version. On
+2026-11-16 every row that could be joined back to its transcript was repriced
+from the exact model ID. These three columns record that:
+
+| Column | Meaning |
+|---|---|
+| `cost_usd_legacy` | the pre-reprice value. NULL on rows never repriced, so the operation stays reversible. |
+| `model_exact` | the full model ID, e.g. `claude-opus-4-8`. `model` still holds the family key (`claude-opus`), because every downstream query groups on it. |
+| `cost_source` | how `cost_usd` was derived. |
+
+`cost_source` values:
+
+| Value | Meaning |
+|---|---|
+| `transcript-exact` | priced from the exact model ID, matched on `(session_id, request_id)`. |
+| `transcript-fingerprint` | same, but matched on a unique token quadruple within the session, for rows whose `request_id` was never stored. |
+| `legacy-pricing-module-missing` | `pricing.py` was absent from the install, so the stale family table was used. Means the npm tarball is incomplete. |
+| NULL | still carries the original family-rate estimate; no transcript survives for it. |
+
+**Any sum or trend over `cost_usd` that spans both NULL and non-NULL
+`cost_source` mixes two rate tables.** 79.3% of rows are still NULL, all of
+them older than 2026-05-28. Filter on `cost_source IS NOT NULL` for anything
+that compares one period against another.
 
 ## settings
 
