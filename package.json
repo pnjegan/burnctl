@@ -6,7 +6,8 @@
     "burnctl": "bin/burnctl.js"
   },
   "scripts": {
-    "start": "node bin/burnctl.js"
+    "start": "node bin/burnctl.js",
+    "test": "bash scripts/check.sh"
   },
   "keywords": [
     "claude",
