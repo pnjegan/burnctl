@@ -9,6 +9,8 @@ so the "multiple compactions per session" deep-dive uses a JSONL pass
 """
 import os
 import sqlite3
+
+from db import connect_existing
 import glob
 import json
 from collections import Counter
@@ -21,7 +23,7 @@ def load_db():
     ]
     for p in candidates:
         if os.path.exists(p):
-            return sqlite3.connect(p)
+            return connect_existing(p)
     return None
 
 

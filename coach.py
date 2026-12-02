@@ -13,6 +13,8 @@ Discipline:
 """
 import os
 import sqlite3
+
+from db import connect_existing
 import time
 
 from burn_rate import resolve_db_path, DB_DEFAULT
@@ -55,7 +57,7 @@ def coach_line(project, db_path=DB_DEFAULT, now=None):
     if not path or not os.path.exists(str(path)):
         return ""
 
-    conn = sqlite3.connect(str(path))
+    conn = connect_existing(str(path))
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute(

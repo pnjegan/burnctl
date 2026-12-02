@@ -36,6 +36,8 @@ import argparse
 import json
 import os
 import sqlite3
+
+from db import connect_existing
 import sys
 import time
 from datetime import datetime, timezone
@@ -55,14 +57,14 @@ def load_db(path=None):
     which CLAUDE.md names as the no-hardcoded-path pattern. Never contains a
     maintainer path."""
     if path:
-        return sqlite3.connect(path)
+        return connect_existing(path)
     candidates = [
         "data/usage.db",
         os.path.expanduser("~/.burnctl/data/usage.db"),
     ]
     for p in candidates:
         if os.path.exists(p):
-            return sqlite3.connect(p)
+            return connect_existing(p)
     return None
 
 

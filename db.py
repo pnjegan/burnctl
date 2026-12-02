@@ -11,6 +11,30 @@ from crypto import decrypt as _crypto_decrypt
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "usage.db")
 
 
+class UnusableDatabase(sqlite3.DatabaseError):
+    """An existing DB file that cannot be opened (corrupt, truncated, not a
+    SQLite file, unreadable perms).
+
+    Mechanism-distinct from "no DB yet": get_conn() returns None when no file
+    exists on any known path, and raises THIS when a file exists but SQLite
+    cannot use it. Carries the path and the underlying reason so every caller
+    renders the one shared user-facing line (unusable_db_message) instead of
+    leaking a raw sqlite3 traceback. Subclasses sqlite3.DatabaseError so
+    existing `except sqlite3.Error` callers keep working.
+    """
+
+    def __init__(self, path, reason):
+        self.path = path
+        self.reason = str(reason)
+        super().__init__(f"cannot open database at {path}: {self.reason}")
+
+
+def unusable_db_message(exc):
+    """THE single user-facing wording for an unusable DB. One wording, one
+    place: cli.py, burn_rate.py and the backup path all print this."""
+    return f"  burnctl: cannot open database at {exc.path}: {exc.reason}"
+
+
 def _lock_db_file(path=None):
     """Enforce 0600 perms on the SQLite file and its WAL/SHM side files.
     The DB holds plaintext claude.ai session keys and the dashboard/sync
@@ -35,10 +59,43 @@ def _open_or_create(path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     conn = sqlite3.connect(path, timeout=30)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=30000")
-    conn.execute("PRAGMA synchronous=NORMAL")
+    # VALIDATE BEFORE ANY PRAGMA. sqlite3.connect() does not read the file, so
+    # the first statement is what fails on a garbage/truncated file -- that used
+    # to be `PRAGMA journal_mode=WAL`, whose raw sqlite3.DatabaseError escaped
+    # as a traceback out of every command that goes through init_db().
+    _validate_or_raise(conn, path)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=30000")
+        conn.execute("PRAGMA synchronous=NORMAL")
+    except sqlite3.DatabaseError as e:
+        conn.close()
+        raise UnusableDatabase(path, e) from e
     _lock_db_file(path)
+    return conn
+
+
+def _validate_or_raise(conn, path):
+    """Prove the file behind `conn` is a usable SQLite DB, or raise
+    UnusableDatabase. A catalogue read is the cheapest statement that touches
+    the header."""
+    try:
+        conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+    except sqlite3.DatabaseError as e:
+        conn.close()
+        raise UnusableDatabase(path, e) from e
+
+
+def connect_existing(path):
+    """Open an EXISTING db file for reading, validated.
+
+    THE one opener for the module-local ``load_db()`` pattern
+    (overhead_audit.py and the audits that copied it): each used a bare
+    sqlite3.connect(), so an unreadable DB surfaced as a different raw
+    traceback per command. Raises UnusableDatabase, which cli.main() renders
+    as the single shared line."""
+    conn = sqlite3.connect(path)
+    _validate_or_raise(conn, path)
     return conn
 
 

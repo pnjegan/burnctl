@@ -18,6 +18,8 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+
+from db import connect_existing
 import time
 from pathlib import Path
 
@@ -148,7 +150,7 @@ def load_db():
     ]
     for p in candidates:
         if os.path.exists(p):
-            return sqlite3.connect(p)
+            return connect_existing(p)
     return None
 
 

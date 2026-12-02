@@ -16,6 +16,7 @@ from db import (
     init_db, get_conn, get_insights, get_session_count, get_db_size_mb,
     get_accounts_config, get_claude_ai_accounts_all, get_latest_claude_ai_snapshot,
     get_setting, set_setting, get_project_map_config, sync_project_map_from_config,
+    UnusableDatabase, unusable_db_message,
 )
 
 
@@ -1579,6 +1580,8 @@ def cmd_backup():
 
         # 3. Prune old backups
         kept, deleted = _prune_backups(out_dir, keep_hourly=24, keep_daily=7)
+    except UnusableDatabase:
+        raise  # one shared wording, printed by main()'s handler
     except Exception as e:
         print(f"backup failed: {e}", file=sys.stderr)
         sys.exit(1)
@@ -2250,6 +2253,9 @@ def _connect_or_exit():
     from db import resolved_db_path
     try:
         conn = get_conn()
+    except UnusableDatabase as e:
+        print(unusable_db_message(e), file=sys.stderr)
+        sys.exit(1)
     except (sqlite3.Error, OSError) as e:
         print(f"  burnctl: cannot open database at {resolved_db_path()}: {e}",
               file=sys.stderr)
@@ -2511,6 +2517,18 @@ def cmd_admin_prune_scan_state():
 
 
 def main():
+    """Entry point. The ONE place an unusable DB becomes a user-facing line:
+    _dispatch() and everything it calls may let UnusableDatabase propagate
+    rather than each command growing its own guard (the BUG-1 class fix --
+    7 of 8 commands used to traceback here)."""
+    try:
+        _dispatch()
+    except UnusableDatabase as e:
+        print(unusable_db_message(e), file=sys.stderr)
+        sys.exit(1)
+
+
+def _dispatch():
     if len(sys.argv) < 2 or sys.argv[1] in ("--help", "-h", "help"):
         print(HELP_TEXT)
         sys.exit(0)

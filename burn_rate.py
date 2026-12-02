@@ -19,10 +19,27 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from db import UnusableDatabase
+
 
 DB_DEFAULT = "data/usage.db"
 
 _DB_NOT_FOUND_ERR = "No burnctl database found. Run: burnctl scan first"
+
+
+def _open_or_raise(resolved):
+    """Open an EXISTING db file, converting an unusable one into the shared
+    UnusableDatabase. sqlite3.connect() does not touch the file, so without
+    this the first query raises a bare sqlite3.DatabaseError that each caller
+    reworded (or swallowed) differently. One wording, decided by the caller
+    that prints it."""
+    conn = sqlite3.connect(resolved)
+    try:
+        conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+    except sqlite3.DatabaseError as e:
+        conn.close()
+        raise UnusableDatabase(resolved, e) from e
+    return conn
 
 
 def resolve_db_path(db_path=DB_DEFAULT):
@@ -62,7 +79,7 @@ def get_burn_rate(db_path=DB_DEFAULT, window_minutes=5):
             "cost_per_hour": 0,
         }
     try:
-        db = sqlite3.connect(resolved)
+        db = _open_or_raise(resolved)
         cutoff = int(time.time()) - (window_minutes * 60)
         row = db.execute(
             """
@@ -89,6 +106,8 @@ def get_burn_rate(db_path=DB_DEFAULT, window_minutes=5):
             "window_minutes": window_minutes,
             "sampled_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
+    except UnusableDatabase:
+        raise  # an unusable DB is reported once, by the caller that prints
     except Exception as e:
         return {
             "error": str(e),
@@ -109,7 +128,7 @@ def get_block_status(db_path=DB_DEFAULT):
     if resolved is None or not os.path.exists(resolved):
         return {"error": _DB_NOT_FOUND_ERR}
     try:
-        db = sqlite3.connect(resolved)
+        db = _open_or_raise(resolved)
         block_start = int(time.time()) - (5 * 3600)
         row = db.execute(
             """
@@ -145,6 +164,8 @@ def get_block_status(db_path=DB_DEFAULT):
             "block_resets_in": reset_in,
             "note": "Anthropic does not publish block limits. Numbers above are observed local burn only — no quota inference.",
         }
+    except UnusableDatabase:
+        raise  # an unusable DB is reported once, by the caller that prints
     except Exception as e:
         return {"error": str(e)}
 
@@ -175,7 +196,7 @@ def detect_loops(db_path=DB_DEFAULT, lookback_minutes=10,
     if resolved is None or not os.path.exists(resolved):
         return []
     try:
-        db = sqlite3.connect(resolved)
+        db = _open_or_raise(resolved)
         cutoff = int(time.time()) - (lookback_minutes * 60)
         rows = db.execute(
             """
@@ -209,6 +230,8 @@ def detect_loops(db_path=DB_DEFAULT, lookback_minutes=10,
                     "severity": "HIGH" if len(sess) >= 10 else "MEDIUM",
                 })
         return loops
+    except UnusableDatabase:
+        raise  # never answer "no loops detected" off a DB we could not read
     except Exception:
         return []
 
@@ -222,9 +245,16 @@ def statusline(db_path=DB_DEFAULT):
     if resolved is None or not os.path.exists(resolved):
         return f"burnctl: {_DB_NOT_FOUND_ERR}"
 
-    br = get_burn_rate(resolved, window_minutes=5)
-    block = get_block_status(resolved)
-    loops = detect_loops(resolved)
+    # A statusline hook fires every ~300ms inside a prompt: it only ever
+    # PRINTS one line and never raises or exits non-zero. It must still not
+    # report zeros off a DB it could not read -- same wording, as one line.
+    try:
+        br = get_burn_rate(resolved, window_minutes=5)
+        block = get_block_status(resolved)
+        loops = detect_loops(resolved)
+    except UnusableDatabase as e:
+        from db import unusable_db_message
+        return unusable_db_message(e).strip()
 
     tpm = br.get("tokens_per_min", 0)
     cph = br.get("cost_per_hour", 0)

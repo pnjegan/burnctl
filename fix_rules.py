@@ -17,6 +17,8 @@ When the data window is <7 days the output tags the number
 
 import os
 import sqlite3
+
+from db import connect_existing
 from datetime import datetime
 
 
@@ -24,7 +26,7 @@ from datetime import datetime
 
 def load_db(db_path=None):
     if db_path:
-        return sqlite3.connect(db_path) if os.path.exists(db_path) else None
+        return connect_existing(db_path) if os.path.exists(db_path) else None
     candidates = [
         "data/usage.db",
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "usage.db"),
@@ -32,7 +34,7 @@ def load_db(db_path=None):
     ]
     for p in candidates:
         if os.path.exists(p):
-            return sqlite3.connect(p)
+            return connect_existing(p)
     return None
 
 

@@ -8,6 +8,8 @@ actual rows by GROUPing on parent_session_id. is_subagent IS populated
 import os
 import sqlite3
 
+from db import connect_existing
+
 
 def load_db():
     candidates = [
@@ -16,7 +18,7 @@ def load_db():
     ]
     for p in candidates:
         if os.path.exists(p):
-            return sqlite3.connect(p)
+            return connect_existing(p)
     return None
 
 

@@ -17,6 +17,8 @@ Schema notes (real DB on this scanner version):
 import os
 import sys
 import sqlite3
+
+from db import connect_existing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -33,7 +35,7 @@ def load_db():
     ]
     for p in candidates:
         if os.path.exists(p):
-            return sqlite3.connect(p)
+            return connect_existing(p)
     return None
 
 

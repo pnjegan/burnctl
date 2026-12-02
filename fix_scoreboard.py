@@ -20,6 +20,8 @@ Real `delta_json` keys:
 """
 import os
 import sqlite3
+
+from db import connect_existing
 import json
 
 
@@ -30,7 +32,7 @@ def load_db():
     ]
     for p in candidates:
         if os.path.exists(p):
-            conn = sqlite3.connect(p)
+            conn = connect_existing(p)
             conn.row_factory = sqlite3.Row
             return conn
     return None

@@ -25,6 +25,8 @@ HONESTY NOTES
 import datetime
 import os
 import sqlite3
+
+from db import connect_existing
 import sys
 from collections import defaultdict
 
@@ -44,7 +46,7 @@ def load_db():
     ]
     for p in candidates:
         if os.path.exists(p):
-            return sqlite3.connect(p)
+            return connect_existing(p)
     return None
 
 

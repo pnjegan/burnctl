@@ -25,6 +25,8 @@ import json
 import os
 import re
 import sqlite3
+
+from db import connect_existing
 import sys
 import time
 from collections import Counter, defaultdict
@@ -52,7 +54,7 @@ def load_db():
     ]
     for p in candidates:
         if os.path.exists(p):
-            return sqlite3.connect(p)
+            return connect_existing(p)
     return None
 
 

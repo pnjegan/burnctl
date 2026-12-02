@@ -117,6 +117,55 @@ def _run_command(args, populate=False):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _run_command_corrupt(cmd):
+    """Run one command in a fresh shipped tree whose data/usage.db is garbage.
+    Returns (cmd, returncode, traceback?, combined output)."""
+    tmp, home = _build_shipped_tree()
+    try:
+        os.makedirs(os.path.join(tmp, "data"), exist_ok=True)
+        with open(os.path.join(tmp, "data", "usage.db"), "wb") as fh:
+            fh.write(b"garbage, not a sqlite database")
+        timeout = 6 if cmd in _SLOW else 25
+        with open(os.devnull, "rb") as dn:
+            try:
+                p = subprocess.run([sys.executable, "cli.py", cmd], cwd=tmp,
+                                   env=_env(home), stdin=dn, capture_output=True,
+                                   text=True, timeout=timeout)
+                rc, out, err = p.returncode, p.stdout, p.stderr
+            except subprocess.TimeoutExpired as e:
+                rc = None  # slow/server command: a timeout is not a traceback
+                out = (e.stdout or b"").decode("utf-8", "replace") if isinstance(
+                    e.stdout, bytes) else (e.stdout or "")
+                err = (e.stderr or b"").decode("utf-8", "replace") if isinstance(
+                    e.stderr, bytes) else (e.stderr or "")
+        return (cmd, rc, "Traceback (most recent call last)" in err, out + err)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# Commands that never open the DB — they read ~/.claude JSONL or static config
+# only. Measured against a garbage sandbox DB: each exits 0 and reports no DB
+# error. They must still never traceback.
+_NO_DB = {"audit", "claudemd-audit", "mcp-audit", "peak-hours",
+          "resume-audit", "version-check"}
+# `statusline` is a prompt hook firing every ~300ms: it only ever prints one
+# line and must keep exit 0. It still has to NAME an unreadable DB rather than
+# print zeros, which test_statusline_names_unusable_db asserts.
+_PROMPT_SAFE = {"statusline"}
+# Commands that validate their arguments and exit before any DB open.
+_USAGE_FIRST = {"import-chats", "measure", "realstory", "restore"}
+# A long-running server / network command, or one gated on global state outside
+# the sandbox (/tmp/burnctl.pid): checked for tracebacks only.
+_UNCOSTED = {"dashboard", "mcp", "qa"}
+
+
+def db_backed_commands():
+    """The discovered commands that do open the DB — every one must report an
+    unusable DB with the single shared message."""
+    return sorted(set(discover_commands()) - _NO_DB - _USAGE_FIRST
+                  - _UNCOSTED - _PROMPT_SAFE)
+
+
 def _run_all(commands, populate):
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
@@ -158,24 +207,49 @@ class TestFreshEnvCommands(unittest.TestCase):
         self.assertEqual(crashes, [], f"commands tracebacked on an empty DB: {crashes}")
 
     def test_unusable_db_named_error_not_no_data(self):
-        # A corrupt DB must produce a clear path-naming error + non-zero exit for
-        # the DB-guarded commands, NEVER the "no data yet" message.
-        for cmd in (["brief"], ["admin", "prune-scan-state"]):
-            tmp, home = _build_shipped_tree()
-            try:
-                os.makedirs(os.path.join(tmp, "data"))
-                with open(os.path.join(tmp, "data", "usage.db"), "wb") as fh:
-                    fh.write(b"garbage, not a sqlite database")
-                with open(os.devnull, "rb") as dn:
-                    p = subprocess.run([sys.executable, "cli.py", *cmd], cwd=tmp,
-                                       env=_env(home), stdin=dn, capture_output=True,
-                                       text=True, timeout=25)
-                out = (p.stdout + p.stderr).lower()
-                self.assertNotEqual(p.returncode, 0, cmd)
-                self.assertIn("cannot open database", out, cmd)
-                self.assertNotIn("no burnctl data yet", out, cmd)
-            finally:
-                shutil.rmtree(tmp, ignore_errors=True)
+        # A corrupt DB must produce ONE clear path-naming error + non-zero exit
+        # for EVERY DB-backed command, NEVER a traceback and never the
+        # "no data yet" message. Driven off the discovered command list, so a
+        # new DB-backed command is covered the day it is added.
+        cmds = discover_commands()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+            results = {r[0]: r for r in ex.map(_run_command_corrupt, cmds)}
+
+        self.assertEqual([c for c in cmds if results[c][2]], [],
+                         "commands tracebacked on an unusable DB")
+
+        for cmd in cmds:
+            _, rc, _, out = results[cmd]
+            low = out.lower()
+            # The raw sqlite wording may only ever reach a user inside the
+            # single burnctl line.
+            if "file is not a database" in low:
+                self.assertIn("cannot open database at", low, cmd)
+            self.assertNotIn("no burnctl data yet", low, cmd)
+
+        for cmd in db_backed_commands():
+            _, rc, _, out = results[cmd]
+            low = out.lower()
+            self.assertNotEqual(rc, 0, f"{cmd} exited 0 on an unusable DB")
+            self.assertIn("cannot open database at", low, cmd)
+            self.assertIn("file is not a database", low, cmd)
+
+    def test_statusline_names_unusable_db(self):
+        # The prompt hook keeps exit 0, but never reports zeros off a DB it
+        # could not read.
+        cmd, rc, tb, out = _run_command_corrupt("statusline")
+        self.assertFalse(tb, out)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("cannot open database at", out.lower(), out)
+
+    def test_db_backed_command_set_is_not_vacuous(self):
+        # Guards the exclusion sets above: the costed set must stay the bulk of
+        # the CLI, so the test above can never pass by excluding everything.
+        self.assertGreaterEqual(len(db_backed_commands()), 25)
+        for expected in ("stats", "daily", "insights", "window", "waste",
+                         "export", "fix-rules", "brief", "block", "burnrate",
+                         "loops"):
+            self.assertIn(expected, db_backed_commands())
 
     def test_isolation_real_db_untouched(self):
         before = _sha(REAL_DB)

@@ -16,6 +16,8 @@ Reference for what's IN the overhead:
 import os
 import sqlite3
 
+from db import connect_existing
+
 
 # Sonnet input-cache-write pricing for the cost rough-estimate.
 # Real cache-creation pricing varies by model; this is a reasonable mid-band.
@@ -29,7 +31,7 @@ def load_db():
     ]
     for p in candidates:
         if os.path.exists(p):
-            return sqlite3.connect(p)
+            return connect_existing(p)
     return None
 
 

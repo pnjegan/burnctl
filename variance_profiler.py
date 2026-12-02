@@ -15,6 +15,8 @@ Reads the sessions table from data/usage.db using the REAL schema:
 import os
 import math
 import sqlite3
+
+from db import connect_existing
 from collections import defaultdict
 
 
@@ -32,7 +34,7 @@ def load_db():
     ]
     for c in candidates:
         if os.path.exists(c):
-            return sqlite3.connect(c)
+            return connect_existing(c)
     return None
 
 
