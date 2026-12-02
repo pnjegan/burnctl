@@ -112,6 +112,19 @@ def resolved_db_path():
     return None
 
 
+def get_last_scan_recorded(conn):
+    """Unix seconds of the most recent scan recorded IN THE DB, or None.
+
+    scanner.get_last_scan_time() is a process global, so it is always 0 in a
+    fresh CLI process. scan_state.last_scanned is the durable record, which is
+    what a read-only command must report.
+    """
+    if not _table_exists(conn, "scan_state"):
+        return None
+    row = conn.execute("SELECT MAX(last_scanned) FROM scan_state").fetchone()
+    return row[0] if row and row[0] else None
+
+
 def get_conn():
     """Open existing burnctl DB; return None if not found.
 

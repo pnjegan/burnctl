@@ -1152,9 +1152,15 @@ def cmd_show_other():
 
 
 def cmd_stats():
-    init_db()
-    scan_all()
-    conn = get_conn()
+    """`burnctl stats` — per-project table for the last 30 days. A READ.
+
+    It used to call scan_all() first, so the command most people reach for
+    while a scan is already running wrote the DB and reported "[scanner]
+    Scanned N files". It now reads what is there and says when that data was
+    collected, leaving ingestion to `burnctl scan`.
+    """
+    conn = _connect_or_exit()
+    _print_last_scan_line(conn)
     ACCOUNTS = get_accounts_config(conn)
 
     print()
@@ -2265,6 +2271,18 @@ def _connect_or_exit():
         print("  usage first.")
         sys.exit(0)
     return conn
+
+
+def _print_last_scan_line(conn):
+    """Say when the data being printed was collected, and who refreshes it.
+    Used by the read-only commands so a stale table can never read as live."""
+    from db import get_last_scan_recorded
+    ts = get_last_scan_recorded(conn)
+    if ts:
+        when = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        print(f"  Last scan: {when} — run `burnctl scan` for fresh data.")
+    else:
+        print("  Last scan: never — run `burnctl scan` to ingest your usage first.")
 
 
 def cmd_brief():
