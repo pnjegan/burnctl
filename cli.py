@@ -914,6 +914,17 @@ def cmd_mcp():
     print()
     print("  Running smoke test…")
     print()
+    # The smoke test exercises every tool against the DB, so validate the DB
+    # HERE, in-process, before spawning anything. Two reasons: the child's
+    # init_db() would raise and the parent would reprint its traceback as its
+    # own output, and the parent's exit status would stay 0 while the message
+    # said the DB was unreadable. An absent DB is not a failure -- init_db()
+    # creates it -- so only an existing-but-unusable file is reported, by
+    # main()'s single handler.
+    from db import connect_existing, resolved_db_path
+    _db = resolved_db_path()
+    if _db is not None:
+        connect_existing(_db).close()
     try:
         result = _sp.run(["python3", mcp_path, "test"], capture_output=True, text=True, timeout=15)
         print("  " + (result.stdout.strip() or "(no output)"))

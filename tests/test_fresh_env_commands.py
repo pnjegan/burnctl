@@ -179,8 +179,10 @@ _PROMPT_SAFE = {"statusline"}
 # Commands that validate their arguments and exit before any DB open.
 _USAGE_FIRST = {"import-chats", "measure", "realstory", "restore"}
 # A long-running server / network command, or one gated on global state outside
-# the sandbox (/tmp/burnctl.pid): checked for tracebacks only.
-_UNCOSTED = {"dashboard", "mcp", "qa"}
+# the sandbox (/tmp/burnctl.pid): checked for tracebacks only. `mcp` left this
+# set once it validated the DB before spawning its smoke test -- see
+# tests/test_mcp_unusable_db.py.
+_UNCOSTED = {"dashboard", "qa"}
 
 
 def db_backed_commands():

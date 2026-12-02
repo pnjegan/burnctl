@@ -753,10 +753,20 @@ def run_test():
 
 
 def main():
-    if len(sys.argv) > 1 and sys.argv[1] == "test":
-        run_test()
-    else:
-        run_stdio()
+    """Entry point for both `mcp_server.py test` and the stdio MCP server
+    Claude Code launches. An unreadable DB is reported with burnctl's one
+    shared line and a non-zero exit, never as a traceback -- a traceback here
+    reaches the user through whatever launched this process (and `burnctl mcp`
+    used to reprint it as its own output)."""
+    from db import UnusableDatabase, unusable_db_message
+    try:
+        if len(sys.argv) > 1 and sys.argv[1] == "test":
+            run_test()
+        else:
+            run_stdio()
+    except UnusableDatabase as e:
+        print(unusable_db_message(e), file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
