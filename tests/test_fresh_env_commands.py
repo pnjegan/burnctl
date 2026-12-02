@@ -188,12 +188,14 @@ _NO_DB = {"audit", "mcp-audit", "peak-hours", "resume-audit", "version-check"}
 _PROMPT_SAFE = {"statusline"}
 # Commands that validate their arguments and exit before any DB open.
 _USAGE_FIRST = {"import-chats", "measure", "realstory", "restore"}
-# Long-running commands checked for tracebacks only. `mcp` left this set once
-# it validated the DB before spawning its smoke test, and `dashboard` once
-# BURNCTL_PIDFILE moved its lock inside the sandbox and it validated the DB
-# before taking lock or port -- see tests/test_mcp_unusable_db.py and
-# tests/test_dashboard_pidfile_isolation.py.
-_UNCOSTED = {"qa"}
+# Commands exempt from the unusable-DB assertion: NONE. Kept as an empty set
+# because the exemption is the thing worth stating. All three former members
+# left once each validated the DB before doing its expensive work -- `mcp`
+# before spawning its smoke test, `dashboard` before taking its lock and port
+# (with BURNCTL_PIDFILE moving that lock inside the sandbox), and `qa` before
+# its ~20-npx sweep. See tests/test_mcp_unusable_db.py,
+# tests/test_dashboard_pidfile_isolation.py, tests/test_qa_unusable_db.py.
+_UNCOSTED = set()
 
 
 def db_backed_commands():

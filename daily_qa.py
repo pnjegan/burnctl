@@ -927,6 +927,20 @@ def main():
         render_trend_table()
         return
 
+    # Validate the local DB BEFORE the sweep. Two reasons, both measured on
+    # 2026-12-02 against a garbage data/usage.db: nothing downstream noticed
+    # it (the npx checks run the PUBLISHED package from its own /tmp dir and
+    # the curls hit the live dashboard, so the run reported 17 WOW while the
+    # local DB could not be opened), and getting that far costs ~20 npx cold
+    # starts at NPX_TIMEOUT each, which is why two earlier attempts to check
+    # this command could only time out. A report computed off a DB that
+    # cannot be opened is worthless. An ABSENT DB is fine -- the
+    # fresh-install checks are the whole point of the suite.
+    from db import connect_existing, resolved_db_path
+    _db = resolved_db_path()
+    if _db is not None:
+        connect_existing(_db).close()
+
     QA_DIR.mkdir(parents=True, exist_ok=True)
     prior_path = QA_DIR / "latest.md"
     prior = load_prior_results(prior_path)
@@ -960,4 +974,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # The cron entry point. `burnctl qa` reports an unusable DB through
+    # cli.main()'s one shared handler (exit 1, like every other command);
+    # here the same line carries exit 2, this script's documented code for
+    # "STOP, do not publish" -- which an unreadable DB certainly is.
+    from db import UnusableDatabase, unusable_db_message
+    try:
+        main()
+    except UnusableDatabase as e:
+        print(unusable_db_message(e), file=sys.stderr)
+        sys.exit(2)
