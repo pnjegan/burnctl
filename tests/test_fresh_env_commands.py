@@ -43,12 +43,15 @@ _SLOW = {"dashboard", "mcp", "qa"}
 
 
 def discover_commands(src=None):
-    """Parse the keys of cli.py's ``commands = { ... }`` dict literal. Passing
-    ``src`` lets the auto-discovery test prove a NEW dict entry is picked up."""
+    """Parse the single-word keys of cli.py's ``COMMANDS = { ... }`` dict
+    literal -- the one list that cli.py dispatches with and renders both helps
+    from. Passing ``src`` lets the auto-discovery test prove a NEW entry is
+    picked up. Two-word keys (``fix add``, ``admin prune-scan-state``) are
+    skipped: this harness runs each command bare."""
     if src is None:
         src = open(os.path.join(REPO, "cli.py")).read()
-    body = re.search(r"commands = (\{.*?\n    \})", src, re.S).group(1)
-    return re.findall(r'"([a-z0-9-]+)":', body)
+    body = re.search(r"\nCOMMANDS = (\{.*?\n\})", src, re.S).group(1)
+    return re.findall(r'^\s+"([a-z0-9-]+)":', body, re.M)
 
 
 def _sha(p):
@@ -181,13 +184,15 @@ class TestFreshEnvCommands(unittest.TestCase):
         # A new command added to the dict is discovered automatically — proven by
         # feeding a synthetic source with a stub entry.
         stub_src = (
-            'commands = {\n'
-            '        "brief": cmd_brief,\n'
-            '        "totally-new-cmd": cmd_stub,\n'
-            '    }\n'
+            '\nCOMMANDS = {\n'
+            '    "brief": (cmd_brief, "Brief"),\n'
+            '    "totally-new-cmd": (cmd_stub, "Stub"),\n'
+            '    "fix add": (cmd_fix_add, "Two-word, not run bare"),\n'
+            '}\n'
         )
         found = discover_commands(stub_src)
         self.assertIn("totally-new-cmd", found)
+        self.assertNotIn("fix add", found)
         # And the REAL dict yields the known commands + a sane count.
         real = discover_commands()
         for expected in ("brief", "coach", "fix-rules", "scan", "stats"):

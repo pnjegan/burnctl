@@ -20,96 +20,17 @@ from db import (
 )
 
 
-HELP_TEXT = f"""
+# The prose around the generated command list. The list itself is rendered
+# from COMMANDS (bottom of this file) by render_help(), so there is no second
+# copy to drift: this file used to carry a 60-line HELP_TEXT that had fallen 8
+# commands behind the dispatch, while bin/burnctl.js carried a third list that
+# was 14 behind.
+HELP_HEADER = f"""
 burnctl v{VERSION} — personal Claude usage dashboard
 
-Commands:
-  dashboard     Start dashboard server on :8080 (127.0.0.1 only)
-  burnrate      Show live burn rate (tokens/min, $/hr) over last 5 min
-  loops         Detect retry-loop activity in last 10 min
-  block         Show 5-hour rolling block totals (observed; no quota guess)
-  statusline    One-line statusline output for Claude Code statusline hooks
-  audit [project]
-                Audit JSONL sessions for waste patterns (file_reread,
-                retry_error, dead_end, compaction_thrash, browser_wall,
-                oververbose_tool). Prints prescriptions + CLAUDE.md fixes.
-  version-check Detect known-bad Claude Code versions (2.1.69-2.1.89)
-                + cache-fix interceptor presence. Pure subprocess; no DB.
-  peak-hours    Show peak hour status (Mon-Fri 13:00-19:00 UTC) and
-                drain-rate context. Prepended to `burnrate` output too.
-  resume-audit [days]
-                Scan JSONL for cache-bust signals (5m TTL domination,
-                low cache hit rate). Default: last 30 days.
-  variance [project]
-                Session cost variance profiler. Shows CV per project +
-                root-cause diagnosis. Default: last 60 days.
-  subagent-audit [days]
-                Subagent cost attribution per project + chain-depth
-                detection (>3 subagents per parent). Default: 30 days.
-  overhead-audit [days]
-                Session startup overhead per project measured via
-                MAX(cache_creation_tokens). Default: 30 days.
-  compact-audit [days]
-                Compaction rate per project + multi-compaction
-                detection from JSONL. Default: 30 days.
-  fix-scoreboard / scoreboard
-                Detect → fix → measure → prove loop. Per-fix verdict
-                and aggregate tokens / monthly USD savings.
-  fix start "desc" --project X
-                Snapshot current burn for project X, start a measurement
-                (requires 10+ sessions before result is meaningful)
-  fix result <id>
-                Show before/after delta for a measurement
-  fix apply <id>
-                Append a generated fix to CLAUDE.md and mark it as
-                measuring. Idempotent (skips if already in file).
-  measure --auto
-                Re-measure every fix in `measuring` status. One-line
-                summary. Silent on errors. Safe for hooks.
-  scan          Scan JSONL files for new sessions (incremental)
-  scan --reprocess
-                Re-tag every existing session using the current
-                PROJECT_MAP. Useful after adding projects to config.py.
-  show-other    List all source paths of sessions currently tagged 'Other'
-  stats         Print per-account stats table
-  daily         One-shot daily brief (baseline overhead, DoD/WoW, top actions)
-  brief [--days N] [--account X] [--json]
-                Proactive cross-day per-project brief. Flags a project whose
-                burn today is a robust anomaly (median+MAD) vs prior days in
-                range, with a heuristic cause. Default: 7 days, all accounts.
-  insights      Show active insights
-  window        Show 5-hour window status
-  export        Export last 30 days to CSV
-  import-chats <conversations.json> --account LABEL
-                Import a claude.ai Data Export (Settings -> Privacy ->
-                Export data) into browser_chat_sessions + browser_samples.
-                Flags: --dry-run (parse only), --json, --db PATH.
-                Replaces the removed Chrome-History sync; rows are marked
-                browser='export'.
-  backup        Hot-copy DB + JSON fixes export to ~/.burnctl/backups/
-                Flags: --output DIR (override path), --quiet (no stdout)
-                Retention: 24 hourly + 7 daily backups
-  restore       Restore from a backup file (stops/restarts dashboard)
-                Usage: python3 cli.py restore --file PATH
-  waste         Run waste-pattern detection and print summary
-  fixes         List all recorded fixes with current status
-  fix add       Interactively record a new fix (captures baseline)
-  fix generate <waste_event_id>
-                (v2) Generate a CLAUDE.md rule via Anthropic API and save
-                it as a `proposed` fix. Requires anthropic_api_key setting.
-  fix-rules     Emit a CLAUDE.md rules block from your real waste_events
-                + compliance_events. Deterministic, offline, paste-ready.
-  measure <id>  Capture current metrics for a fix, compute delta, print
-                a plan-aware verdict and share card
-  mcp           Print MCP server settings.json snippet + run a quick test
-  keys          Print dashboard_key and sync_token (sensitive — keep private)
-  keys --rotate Regenerate dashboard_key (invalidates existing browser sessions)
-  keys --set-provider
-                (v2) Interactive wizard — pick Anthropic / AWS Bedrock /
-                OpenAI-compatible endpoint for fix generation
-  init          First-run setup wizard (3 questions, then start)
-  claude-ai     Show claude.ai browser tracking status (read-only)
+Commands:"""
 
+HELP_FOOTER = """
 Paste the dashboard_key into the browser prompt the first time an admin
 button fails — it's saved to localStorage and reused.
 
@@ -2534,6 +2455,85 @@ def cmd_admin_prune_scan_state():
         conn.close()
 
 
+COMMANDS = {
+    "dashboard": (cmd_dashboard, "Start the dashboard server on :8080 (127.0.0.1 only)"),
+    "init": (cmd_init, "First-run setup wizard (3 questions, then start)"),
+    "scan": (cmd_scan, "Scan JSONL for new sessions; --reprocess re-tags existing ones"),
+    "show-other": (cmd_show_other, "List the source paths of sessions tagged 'Other'"),
+    "stats": (cmd_stats, "Per-account stats table for the last 30 days (read-only)"),
+    "daily": (cmd_daily, "One-shot daily brief (baseline overhead, DoD/WoW, top actions)"),
+    "brief": (cmd_brief, "Per-project anomaly brief; --days N --account X --json"),
+    "insights": (cmd_insights, "Show active insights"),
+    "window": (cmd_window, "Show 5-hour window status"),
+    "export": (cmd_export, "Export the last 30 days to CSV"),
+    "import-chats": (cmd_import_chats, "Import a claude.ai Data Export; --dry-run --json --db"),
+    "waste": (cmd_waste, "Run waste-pattern detection and print a summary"),
+    "fixes": (cmd_fixes, "List recorded fixes with their current status"),
+    "measure": (cmd_measure, "Measure a fix by id, or --auto for every pending one"),
+    "mcp": (cmd_mcp, "Print the MCP settings.json snippet and smoke-test it"),
+    "keys": (cmd_keys, "Print dashboard_key / sync_token; --rotate, --set-provider"),
+    "claude-ai": (cmd_claude_ai, "Show claude.ai browser tracking status (read-only)"),
+    "realstory": (cmd_realstory, "Per-project cost story; requires --project X"),
+    "backup": (cmd_backup, "Hot-copy the DB to ~/.burnctl/backups; --output, --quiet"),
+    "restore": (cmd_restore, "Restore from a backup file; --file PATH"),
+    "burnrate": (cmd_burnrate, "Live burn rate (tokens/min, $/hr) over the last 5 min"),
+    "loops": (cmd_loops, "Detect retry-loop activity in the last 10 min"),
+    "block": (cmd_block, "5-hour rolling block totals (observed; no quota guess)"),
+    "statusline": (cmd_statusline, "One-line output for a Claude Code statusline hook"),
+    "coach": (cmd_coach, "One-line habit coaching from your waste events"),
+    "audit": (cmd_audit, "Audit JSONL sessions for waste patterns; [project]"),
+    "version-check": (cmd_version_check, "Flag known-bad Claude Code versions + interceptor"),
+    "peak-hours": (cmd_peak_hours, "Peak-hour status (Mon-Fri 13:00-19:00 UTC)"),
+    "resume-audit": (cmd_resume_audit, "Scan JSONL for cache-bust signals; [days]"),
+    "variance": (cmd_variance, "Session cost variance profiler (CV); [project]"),
+    "subagent-audit": (cmd_subagent_audit, "Subagent cost split + chain depth; [days]"),
+    "overhead-audit": (cmd_overhead_audit, "Session startup overhead per project; [days]"),
+    "compact-audit": (cmd_compact_audit, "Compaction rate per project; [days]"),
+    "fix-scoreboard": (cmd_fix_scoreboard, "Detect-fix-measure-prove loop, per fix and total"),
+    "scoreboard": (cmd_fix_scoreboard, "Alias for fix-scoreboard"),
+    "work-timeline": (cmd_work_timeline, "Unified CC + browser work timeline; --days N"),
+    "qa": (cmd_qa, "Daily QA suite — WOW/OK/DOD per command"),
+    "claudemd-audit": (cmd_claudemd_audit, "Find dead CLAUDE.md rules (no matching waste)"),
+    "mcp-audit": (cmd_mcp_audit, "Find orphan MCP servers (configured, never called)"),
+    "why-limit": (cmd_why_limit, "Explain the current 5-hour window — where tokens went"),
+    "fix-rules": (cmd_fix_rules, "Emit a CLAUDE.md rules block from your waste events"),
+    "fix add": (cmd_fix_add, "Interactively record a new fix (captures a baseline)"),
+    "fix generate": (cmd_fix_generate, "Generate a rule for a waste event via the API"),
+    "fix start": (cmd_fix_start, 'Start a measurement: "desc" --project X'),
+    "fix result": (cmd_fix_result, "Show the before/after delta for a measurement id"),
+    "fix apply": (cmd_fix_apply, "Append a fix to CLAUDE.md and mark it measuring"),
+    "admin prune-scan-state": (cmd_admin_prune_scan_state,
+                               "Prune scan_state rows whose JSONL is gone; --dry-run"),
+}
+"""THE command list: name -> (handler, one-line description).
+
+Three readers, one source. _dispatch() routes with it, render_help() builds
+`burnctl --help` from it, and `cli.py --commands` feeds bin/burnctl.js so the
+help an npm user sees is the same list. Section C of the 2026-12-01 audit
+found the three hand-kept copies 14 and 8 commands apart; a new command is now
+undocumented only if it is also undispatched.
+
+Two-word keys are dispatched by the `fix` / `admin` branches in _dispatch().
+"""
+
+_COL = max(len(k) for k in COMMANDS) + 2
+
+
+def render_help():
+    """`burnctl --help`, with the command list rendered from COMMANDS."""
+    lines = [HELP_HEADER]
+    for name, (_handler, desc) in COMMANDS.items():
+        lines.append(f"  {name:<{_COL}}{desc}")
+    lines.append(HELP_FOOTER)
+    return "\n".join(lines)
+
+
+def render_command_lines():
+    """The command list as `name<TAB>description` — the machine-readable form
+    bin/burnctl.js reads so the npm help cannot drift from this dict."""
+    return "\n".join(f"{name}\t{desc}" for name, (_h, desc) in COMMANDS.items())
+
+
 def main():
     """Entry point. The ONE place an unusable DB becomes a user-facing line:
     _dispatch() and everything it calls may let UnusableDatabase propagate
@@ -2548,7 +2548,12 @@ def main():
 
 def _dispatch():
     if len(sys.argv) < 2 or sys.argv[1] in ("--help", "-h", "help"):
-        print(HELP_TEXT)
+        print(render_help())
+        sys.exit(0)
+
+    if sys.argv[1] == "--commands":
+        # Machine-readable list for bin/burnctl.js's help.
+        print(render_command_lines())
         sys.exit(0)
 
     if sys.argv[1] in ("--version", "-v"):
@@ -2606,49 +2611,8 @@ def _dispatch():
         print("  python3 cli.py admin prune-scan-state [--dry-run]")
         sys.exit(1)
 
-    commands = {
-        "dashboard": cmd_dashboard,
-        "init": cmd_init,
-        "scan": cmd_scan,
-        "show-other": cmd_show_other,
-        "stats": cmd_stats,
-        "daily": cmd_daily,
-        "brief": cmd_brief,
-        "insights": cmd_insights,
-        "window": cmd_window,
-        "export": cmd_export,
-        "import-chats": cmd_import_chats,
-        "waste": cmd_waste,
-        "fixes": cmd_fixes,
-        "measure": cmd_measure,
-        "mcp": cmd_mcp,
-        "keys": cmd_keys,
-        "claude-ai": cmd_claude_ai,
-        "realstory": cmd_realstory,
-        "backup": cmd_backup,
-        "restore": cmd_restore,
-        "burnrate": cmd_burnrate,
-        "loops": cmd_loops,
-        "block": cmd_block,
-        "statusline": cmd_statusline,
-        "coach": cmd_coach,
-        "audit": cmd_audit,
-        "version-check": cmd_version_check,
-        "peak-hours": cmd_peak_hours,
-        "resume-audit": cmd_resume_audit,
-        "variance": cmd_variance,
-        "subagent-audit": cmd_subagent_audit,
-        "overhead-audit": cmd_overhead_audit,
-        "compact-audit": cmd_compact_audit,
-        "fix-scoreboard": cmd_fix_scoreboard,
-        "scoreboard": cmd_fix_scoreboard,
-        "work-timeline": cmd_work_timeline,
-        "qa": cmd_qa,
-        "claudemd-audit": cmd_claudemd_audit,
-        "mcp-audit": cmd_mcp_audit,
-        "why-limit": cmd_why_limit,
-        "fix-rules": cmd_fix_rules,
-    }
+    commands = {name: entry[0] for name, entry in COMMANDS.items()
+                if " " not in name}
 
     handler = commands.get(cmd)
     if handler:

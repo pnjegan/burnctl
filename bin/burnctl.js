@@ -68,38 +68,36 @@ function printHelp() {
   console.log('  burnctl --no-browser          Skip browser auto-open');
   console.log('');
   console.log('Subcommands (pass through to cli.py):');
-  console.log('  burnctl burnrate              Live tokens/min, $/hr');
-  console.log('  burnctl loops                 Detect retry-loop activity');
-  console.log('  burnctl block                 5-hour block totals (observed)');
-  console.log('  burnctl statusline            One-line statusline output');
-  console.log('  burnctl peak-hours            Mon-Fri 13:00-19:00 UTC peak status');
-  console.log('  burnctl version-check         Flag known-bad Claude Code versions');
-  console.log('  burnctl audit [project]       JSONL waste-pattern audit');
-  console.log('  burnctl resume-audit [days]   Detect cache-bust signals (5m TTL etc)');
-  console.log('  burnctl variance [project]    Session cost variance profiler (CV)');
-  console.log('  burnctl subagent-audit        Subagent cost split + chain-depth');
-  console.log('  burnctl overhead-audit        Session startup overhead per project');
-  console.log('  burnctl compact-audit         Compaction rate per project');
-  console.log('  burnctl fix-scoreboard        Detect → fix → measure → prove loop');
-  console.log('  burnctl work-timeline [--days N]  Unified CC + browser work timeline');
-  console.log('  burnctl qa                    Daily QA suite — WOW/OK/DOD per command');
-  console.log('  burnctl claudemd-audit        Find dead CLAUDE.md rules (0 matching waste events)');
-  console.log('  burnctl mcp-audit             Find orphan MCP servers (configured but never called)');
-  console.log('  burnctl why-limit             Explain current 5-hour window — where tokens went + fix options');
-  console.log('  burnctl fix-rules             Emit CLAUDE.md rules block from YOUR real waste patterns');
-  console.log('  burnctl fix apply <id>        Append fix to CLAUDE.md, mark measuring');
-  console.log('  burnctl fix start "desc" --project X    Start measurement');
-  console.log('  burnctl fix result <id>       Show before/after delta');
-  console.log('  burnctl measure --auto        Re-measure all pending fixes');
-  console.log('  burnctl scan                  Scan new sessions');
-  console.log('  burnctl stats                 Per-account stats');
-  console.log('  burnctl backup                Hot-copy DB');
+  printSubcommands();
   console.log('');
   console.log('  --version, -v   Print version and exit');
   console.log('  --help, -h      Show this help');
   console.log('');
-  console.log('GitHub: https://github.com/pnjegan/burnctl');
+  console.log('GitHub: ' + REPO);
   console.log('npm:    npm install -g burnctl');
+}
+
+// The subcommand list is NOT kept here. It is read from cli.py's COMMANDS
+// dict via `cli.py --commands`, which is the same dict cli.py dispatches with
+// and renders its own --help from. This file used to hardcode a 27-line copy
+// that had fallen 14 commands behind (audit 2026-12-01, section C).
+function printSubcommands() {
+  let lines;
+  try {
+    const { cli, cwd } = getCliPath();
+    const out = execSync('python3 ' + JSON.stringify(cli) + ' --commands',
+                         { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    lines = out.split('\n').filter(l => l.includes('\t'));
+  } catch (e) {
+    console.log('  (run `burnctl --help` again once python3 is available for the');
+    console.log('   command list, or see ' + REPO + ')');
+    return;
+  }
+  const width = Math.max(...lines.map(l => l.split('\t')[0].length)) + 2;
+  for (const line of lines) {
+    const [name, desc] = line.split('\t');
+    console.log('  burnctl ' + name.padEnd(width) + desc);
+  }
 }
 
 function checkPython() {
