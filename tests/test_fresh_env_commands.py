@@ -88,9 +88,15 @@ def _build_shipped_tree():
 
 
 def _env(home):
+    # BURNCTL_PIDFILE keeps the dashboard's single-instance lock inside the
+    # sandbox. /tmp is outside the sandbox tree, so without it the LIVE
+    # daemon's pidfile makes a sandboxed `dashboard` exit "already running"
+    # before it reaches the DB -- and two parallel sandboxes would block each
+    # other.
     return {"PATH": os.environ.get("PATH", ""), "HOME": home,
             "LC_ALL": "C.UTF-8", "LANG": "C.UTF-8",
-            "BURNCTL_BACKUP_DIR": os.path.join(home, "backups")}
+            "BURNCTL_BACKUP_DIR": os.path.join(home, "backups"),
+            "BURNCTL_PIDFILE": os.path.join(home, "burnctl.pid")}
 
 
 def _run_command(args, populate=False):
@@ -150,7 +156,11 @@ def _run_command_corrupt(cmd):
             fh.write(b"garbage, not a sqlite database")
         if cmd in _SEED:
             _SEED[cmd](tmp, home)
-        timeout = 6 if cmd in _SLOW else 25
+        # Generous, because these assertions must not be satisfied by a
+        # timeout: `dashboard` and `mcp` now validate the DB and exit in
+        # milliseconds, but Python startup under 8 parallel sandboxes can
+        # exceed a tight bound, which made a 6s limit load-sensitive.
+        timeout = 60 if cmd in _SLOW else 25
         with open(os.devnull, "rb") as dn:
             try:
                 p = subprocess.run([sys.executable, "cli.py", cmd], cwd=tmp,
@@ -178,11 +188,12 @@ _NO_DB = {"audit", "mcp-audit", "peak-hours", "resume-audit", "version-check"}
 _PROMPT_SAFE = {"statusline"}
 # Commands that validate their arguments and exit before any DB open.
 _USAGE_FIRST = {"import-chats", "measure", "realstory", "restore"}
-# A long-running server / network command, or one gated on global state outside
-# the sandbox (/tmp/burnctl.pid): checked for tracebacks only. `mcp` left this
-# set once it validated the DB before spawning its smoke test -- see
-# tests/test_mcp_unusable_db.py.
-_UNCOSTED = {"dashboard", "qa"}
+# Long-running commands checked for tracebacks only. `mcp` left this set once
+# it validated the DB before spawning its smoke test, and `dashboard` once
+# BURNCTL_PIDFILE moved its lock inside the sandbox and it validated the DB
+# before taking lock or port -- see tests/test_mcp_unusable_db.py and
+# tests/test_dashboard_pidfile_isolation.py.
+_UNCOSTED = {"qa"}
 
 
 def db_backed_commands():
@@ -258,6 +269,7 @@ class TestFreshEnvCommands(unittest.TestCase):
         for cmd in db_backed_commands():
             _, rc, _, out = results[cmd]
             low = out.lower()
+            self.assertIsNotNone(rc, f"{cmd} did not finish; output: {out!r}")
             self.assertNotEqual(rc, 0, f"{cmd} exited 0 on an unusable DB")
             self.assertIn("cannot open database at", low, cmd)
             self.assertIn("file is not a database", low, cmd)

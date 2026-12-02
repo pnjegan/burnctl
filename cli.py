@@ -50,7 +50,13 @@ from server import start_server
 # removed. claude_ai_tracker now exposes only in-memory status getters, which
 # the dashboard imports directly — cli.py no longer needs anything from it.
 
-_PIDFILE = "/tmp/burnctl.pid"
+# The dashboard's single-instance lock. BURNCTL_PIDFILE overrides the
+# location; the default is unchanged, so a running daemon, deploy.sh and pm2
+# are unaffected. The override exists because /tmp is OUTSIDE a test sandbox:
+# the live daemon's pidfile made a sandboxed `dashboard` exit "already
+# running" before it reached the DB, which is why its unusable-DB path went
+# unverified in the 2026-12-02 review.
+_PIDFILE = os.environ.get("BURNCTL_PIDFILE") or "/tmp/burnctl.pid"
 _pid_lock_handle = None
 
 
@@ -141,6 +147,15 @@ def _pick_free_port(start, end):
 
 def cmd_dashboard():
     global _pid_lock_handle
+    # Validate the DB BEFORE taking the single-instance lock or a port: an
+    # unusable DB is reported by main()'s one handler, and a start that cannot
+    # succeed should not first claim a lock and a port. An absent DB is not a
+    # failure -- init_db() creates it.
+    from db import connect_existing, resolved_db_path
+    _db = resolved_db_path()
+    if _db is not None:
+        connect_existing(_db).close()
+
     _pid_lock_handle = _acquire_pid_lock()
 
     import argparse
@@ -186,6 +201,11 @@ def cmd_dashboard():
         except KeyboardInterrupt:
             print("\nburnctl stopped.")
             break
+        except UnusableDatabase:
+            # Not transient: five restarts cannot make a corrupt file
+            # readable, and the loop would have exited 0 after "crashed 5
+            # times" without ever naming the real cause.
+            raise
         except Exception as e:
             restart_count += 1
             if restart_count > MAX_RESTARTS:
