@@ -120,6 +120,26 @@ def _run_command(args, populate=False):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _seed_claude_md(tmp, home):
+    """A user-level CLAUDE.md inside the sandbox HOME.
+
+    `claudemd-audit` returns before its DB read when it finds no CLAUDE.md to
+    audit, and CLAUDE.md is not in the npm tarball -- so in a bare sandbox it
+    exited 0 and its real unusable-DB behaviour was never asserted. Giving it
+    the one input it needs makes the command reach the DB.
+    """
+    d = os.path.join(home, ".claude")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "CLAUDE.md"), "w", encoding="utf-8") as fh:
+        fh.write("# sandbox rules\n\n- Never read the same file twice\n")
+
+
+# Per-command sandbox seeding: what a command needs in order to GET to its DB
+# read. Without this, a command that short-circuits on missing input looks
+# like a command that does not use the DB.
+_SEED = {"claudemd-audit": _seed_claude_md}
+
+
 def _run_command_corrupt(cmd):
     """Run one command in a fresh shipped tree whose data/usage.db is garbage.
     Returns (cmd, returncode, traceback?, combined output)."""
@@ -128,6 +148,8 @@ def _run_command_corrupt(cmd):
         os.makedirs(os.path.join(tmp, "data"), exist_ok=True)
         with open(os.path.join(tmp, "data", "usage.db"), "wb") as fh:
             fh.write(b"garbage, not a sqlite database")
+        if cmd in _SEED:
+            _SEED[cmd](tmp, home)
         timeout = 6 if cmd in _SLOW else 25
         with open(os.devnull, "rb") as dn:
             try:
@@ -149,8 +171,7 @@ def _run_command_corrupt(cmd):
 # Commands that never open the DB — they read ~/.claude JSONL or static config
 # only. Measured against a garbage sandbox DB: each exits 0 and reports no DB
 # error. They must still never traceback.
-_NO_DB = {"audit", "claudemd-audit", "mcp-audit", "peak-hours",
-          "resume-audit", "version-check"}
+_NO_DB = {"audit", "mcp-audit", "peak-hours", "resume-audit", "version-check"}
 # `statusline` is a prompt hook firing every ~300ms: it only ever prints one
 # line and must keep exit 0. It still has to NAME an unreadable DB rather than
 # print zeros, which test_statusline_names_unusable_db asserts.
@@ -246,6 +267,18 @@ class TestFreshEnvCommands(unittest.TestCase):
         self.assertFalse(tb, out)
         self.assertEqual(rc, 0, out)
         self.assertIn("cannot open database at", out.lower(), out)
+
+    def test_claudemd_audit_reports_unusable_db(self):
+        # It was classified as a no-DB command because it exits 0 in a BARE
+        # sandbox -- it returns before its DB read when there is no CLAUDE.md
+        # to audit, and CLAUDE.md is not in the npm tarball. That hid its real
+        # behaviour. Seeded with the file it needs, it must report the shared
+        # error like any other DB-backed command.
+        cmd, rc, tb, out = _run_command_corrupt("claudemd-audit")
+        self.assertFalse(tb, out)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("cannot open database at", out.lower(), out)
+        self.assertIn("claudemd-audit", db_backed_commands())
 
     def test_db_backed_command_set_is_not_vacuous(self):
         # Guards the exclusion sets above: the costed set must stay the bulk of
