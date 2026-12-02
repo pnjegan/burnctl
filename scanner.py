@@ -390,15 +390,27 @@ def _parse_subagent_info(filepath):
       Claude Code formats its JSONL output.
 
       The true sub-agent identifier is the `agent-<hash>` in the
-      filename (e.g. `agent-ab9d312edddc9639a.jsonl`). We currently lose
-      this identifier because scanner keys session_id on the sessionId
-      field inside the JSONL content (see `_parse_line` at line 112).
+      filename (e.g. `agent-ab9d312edddc9639a.jsonl`). session_id does
+      not carry it: scanner keys session_id on the sessionId field inside
+      the JSONL content, so every sub-agent row inherits the parent UUID.
 
-      Consequence: ~147 sub-agent JSONL files on disk collapse to ~35 DB
-      rows because multiple sub-agents under the same parent share the
-      same sessionId in content. Distinguishing individual sub-agents
-      requires using `agent-<hash>` as session_id — deferred design.
-      See MEMORY.md "Known gaps".
+      What that costs, and what it does not. Rows are NOT folded together
+      per parent: `insert_session` writes one row per billed request, kept
+      distinct by the partial unique index on (session_id, request_id),
+      and each row keeps its own `source_path`. So per-transcript and
+      per-request detail survives; what is lost is only the ability to
+      group by session_id alone, because siblings share one.
+
+      Measured read-only against this machine's DB on 2026-12-02:
+      29,388 sub-agent rows carry 1,063 distinct source_path values under
+      761 distinct session_id values, with up to 43 distinct transcripts
+      sharing a single session_id. 123 sub-agent JSONL files were on disk
+      at the time (the DB reaches back past the transcripts still there).
+      Numbers are for this machine, not a general property.
+
+      Per-agent attribution therefore needs `source_path` or the
+      `agent-<hash>` filename, not session_id — see the resume-audit path,
+      which derives the agent id from the filename.
     """
     if "/subagents/" not in filepath:
         return 0, None

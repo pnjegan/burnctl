@@ -328,8 +328,11 @@ Confirm the path with `ls /mnt/c/Users/`.
   variants still honored)
 - `/tmp/claudash.pid` → `/tmp/burnctl.pid` — kill the old daemon if it's still running
 - MCP server key in `~/.claude/settings.json` renames from `"claudash"` to `"burnctl"`
-- Backup default path stays `/root/backups/claudash` so existing rclone offsite
-  sync keeps working through the rebrand
+- Backup default path is `~/.burnctl/backups`. Earlier versions defaulted to a
+  hardcoded directory under the maintainer's own home, which no other user can
+  write to; if an offsite sync watches that old directory, set
+  `BURNCTL_BACKUP_DIR` to it (or pass `--output DIR`) before the next
+  `burnctl backup`
 
 ---
 
