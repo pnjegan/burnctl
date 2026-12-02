@@ -4502,3 +4502,129 @@ the absolute.
   check that its sibling gates ran, so it reports 20 WOW over two dead gates.
 - The host client is 2.1.319 against 2.1.328 released. 2.1.326 tightens the Bash
   sandbox, so the permission allowlist edits want doing before that upgrade.
+
+## v4.6.0 — Fresh installs, a dated price table, and one command list (2026-12-02)
+
+First release since 4.5.9 (2026-07-19): 57 commits. The through-line is that
+burnctl now behaves on a machine that has never run it the same way it behaves
+on one that has — most of what follows was invisible to anyone who installed
+from npm rather than cloning the repo.
+
+### New commands
+
+Two, taking the list from 45 to 47.
+
+- **`brief`** — a per-project daily brief that leads with today's burn and how
+  far it has moved from that project's own typical day, flagging the outliers
+  instead of reprinting every project (`b2cee50`, reframed to
+  descriptive-first in `a4ad0b7`). `brief --calibrate` reads your history and
+  reports what anomaly threshold it would imply; it is read-only and changes
+  nothing (`40088a2`). The score is computed on a log scale so the threshold
+  lands in a usable band rather than flagging almost everything or almost
+  nothing (`327a3f4`). On an install with no data it now says so instead of
+  crashing (`0b8bfa9`).
+- **`import-chats`** — ingests a claude.ai Data Export so browser work appears
+  beside CLI work (`f801d5e`). The export is streamed rather than read whole,
+  and rows it overwrites are relabelled rather than silently replaced
+  (`a21724f`).
+
+`burnctl --help`, the node wrapper's help, and `cli.py --commands` are now
+three readers of one table, so a command can no longer exist without being
+listed — the old help text had drifted (`9ad62d3`).
+
+### Fixes
+
+Fresh installs:
+
+- Every command used to be able to traceback on an install with no database.
+  A fresh-environment harness now runs all 47 on a temp HOME with only the
+  shipped files, and the commands it caught were fixed (`6a04a9c`).
+  `realstory` crashed on every fresh install (`ecd76f5`); `brief` crashed
+  (`0b8bfa9`).
+- An unreadable or corrupt database now prints one line naming the file and
+  the reason, and exits non-zero, instead of a Python traceback — from any of
+  the 31 database-backed commands (`a1e5c77`). `mcp` relayed its child's
+  traceback and still exited 0 (`23a463f`). The message names the file one way,
+  as an absolute path, instead of a relative path from some commands and an
+  absolute one from others (`2cc8788`, `18ac911`). `qa` swept past an
+  unreadable database and reported success (`f67a010`).
+- The database is resolved from the installed file's own location, so burnctl
+  finds its data regardless of which directory you run it from (`8a674e9`).
+
+Correctness:
+
+- `stats` was silently running a scan. It is a read now, and prints when the
+  last scan actually happened (`e8b5e71`).
+- Loop detection counted turns rather than distinct sessions, so a long
+  single-session conversation raised a false HIGH retry-loop alert
+  (`285c9c4`, with two further false-positive sources in `b072872`).
+- `resume-audit` reported cache-bust signals it could not evidence. It now
+  names the real project per session, says whether the session was a subagent,
+  and prices the premium per model from the dated table — or says the model is
+  unpriced (`46bb46c`).
+- Waste rows for sessions that fall outside the scan window are evicted, so
+  old findings stop accumulating against sessions nobody is working on
+  (`b54c991`).
+- `backup` defaulted to a directory that does not exist on your machine, so it
+  could not write. It defaults to `~/.burnctl/backups`, and honours
+  `BURNCTL_BACKUP_DIR` or `--output DIR` (`d5474fc`).
+
+Packaging:
+
+- The rate table (`pricing.py`) was missing from the tarball, so every scan on
+  an npm install silently fell back to the old family rates (`9011e2f`).
+- Compiled bytecode is no longer shipped (`5683ee5`); the `bin` path was
+  normalised for npm (`efa7c96`); and maintainer project names were removed
+  from shipped code (`857fc79`).
+
+### Numbers that changed, and why
+
+- **Costs are priced from a dated, sourced table.** There used to be two price
+  tables disagreeing about the same data, neither carrying a date. `pricing.py`
+  is now the one table, every rate traceable to a named source read on a stated
+  day (`d1a9d01`).
+- **Historical costs were recomputed from the transcripts** where the
+  transcripts still exist (`8d6b45a`). On the corpus that change was measured
+  against, 22,172 rows moved from $7,037.26 to $2,785.17 and the lifetime total
+  from $38,222.66 to $33,970.57. The overstatement was **2.53x**, not the 3–5x
+  claimed before the join was done.
+- **The error ran both ways.** Opus was over-charged 3.00x, but haiku was
+  under-charged 4x, and every 1-hour cache write had been billed at the
+  5-minute rate — a 1.6x under-charge on that component. An aggregate that says
+  "costs were overstated" is true only because opus dominates the spend.
+- **Rows already in your database keep the cost they were written with.**
+  `cost_usd` is computed at scan time and persisted, so a sum spanning both
+  populations mixes two tables. The old rows are identifiable:
+  `sessions.cost_source IS NULL`.
+- **The anomaly threshold is unchanged.** `BRIEF_MAD_K` is still 5.0
+  (`brief.py`). No commit in this release alters it, and `brief --calibrate`
+  only reports a suggestion.
+
+### Internal
+
+- One command to answer "is this healthy?" (`scripts/check.sh`, `5752f9c`) and
+  one to answer "is this safe to hand over?" (`scripts/accept.sh`, `8a603d0`),
+  the latter printing a single `ACCEPT` / `REJECT: <step>` verdict. `npm test`
+  runs the first (`a8beec2`), and both survive a clone (`48e6744`).
+- Test suite 329 → 387, with the fresh-environment harness discovering commands
+  from the command table so a new command is covered the day it is added.
+- A tarball guard asserts no maintainer names ship, and a git-surface guard
+  (`d28ab1e`, `13042a4`) freezes the already-public exposure per file as a
+  ratchet so it can only shrink.
+- The stale-process invariant is scoped to the modules the daemon actually
+  imports (`fd8c296`); the seven audit checks run as one command instead of
+  shell pipelines (`d1228aa`); goal contracts are under version control
+  (`b1b86f3`).
+- Statements that had drifted from the code were corrected rather than left to
+  age (`a04fcf7`, `e9ad744`, `a4f8b68`).
+
+### Not done
+
+- **The version string in `package.json` was not editable in this session** —
+  the permission layer refused both the scripted write and the file edit, the
+  same refusal recorded in Session 60 for the `files[]` line. Everything else
+  in this release is prepared; a human must set `"version": "4.6.0"` before
+  tagging or publishing, and `--version` will report 4.5.9 until they do.
+- The published npm package is 4.5.9 until a human runs `npm publish`, so
+  `brief`, `import-chats`, the fresh-install fixes and the shipped rate table
+  reach users only at that point.
