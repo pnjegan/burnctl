@@ -157,18 +157,23 @@ def _read_tracked_projects() -> "List[str] | None":
                 hatch: 'scan nothing'; caller does NOT fall through)
       - List  → resolved absolute paths
 
-    DB resolution mirrors overhead_audit.py::load_db() — checks ./data/usage.db
-    then ~/.burnctl/data/usage.db. Never raises; all errors degrade to None.
+    DB resolution is db.resolved_db_path() — the single order, shared with
+    get_conn() and every audit module's load_db(). This function used to carry
+    the last private copy of the candidate list, whose first entry was the
+    CWD-RELATIVE "data/usage.db": run from anywhere but the repo root it read
+    a different file from the one the rest of burnctl reads, so the baseline
+    could be scoped by a tracked_projects row no other command could see.
+
+    Never raises; all errors degrade to None. db.connect_existing() raises
+    UnusableDatabase on a corrupt file, which subclasses sqlite3.DatabaseError
+    and so is caught below — scan_baseline() must survive a bad source.
     """
-    candidates = [
-        "data/usage.db",
-        os.path.expanduser("~/.burnctl/data/usage.db"),
-    ]
-    db_path = next((p for p in candidates if os.path.exists(p)), None)
+    from db import connect_existing, resolved_db_path
+    db_path = resolved_db_path()
     if db_path is None:
         return None
     try:
-        conn = sqlite3.connect(db_path)
+        conn = connect_existing(db_path)
         try:
             row = conn.execute(
                 "SELECT value FROM settings WHERE key='tracked_projects'"
