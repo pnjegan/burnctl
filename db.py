@@ -24,7 +24,11 @@ class UnusableDatabase(sqlite3.DatabaseError):
     """
 
     def __init__(self, path, reason):
-        self.path = path
+        # Absolute, always. A caller that resolved a cwd-relative path would
+        # otherwise print the same missing file under a second spelling, and
+        # the reader could not tell whether two commands disagree about the
+        # file or only about how to print it.
+        self.path = os.path.abspath(path)
         self.reason = str(reason)
         super().__init__(f"cannot open database at {path}: {self.reason}")
 

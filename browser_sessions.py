@@ -59,17 +59,15 @@ DAY_SEC = 86400
 # ─── DB location (matches overhead_audit.load_db) ────────────────
 
 def _load_db(db_path=None):
+    """Open the one burnctl DB, or None. An explicit db_path wins; otherwise
+    resolution is db.resolved_db_path() -- the single order. See the note in
+    overhead_audit.load_db().
+    """
     if db_path:
         return connect_existing(db_path) if os.path.exists(db_path) else None
-    candidates = [
-        "data/usage.db",
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "usage.db"),
-        os.path.expanduser("~/.burnctl/data/usage.db"),
-    ]
-    for p in candidates:
-        if os.path.exists(p):
-            return connect_existing(p)
-    return None
+    from db import resolved_db_path
+    p = resolved_db_path()
+    return connect_existing(p) if p else None
 
 
 # ─── Session detection ───────────────────────────────────────────

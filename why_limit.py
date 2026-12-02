@@ -47,15 +47,17 @@ SONNET_INPUT_PER_TOKEN = 3.0 / 1_000_000  # cost-estimate mid-band
 # ─────────────────────────────────────────────────────────
 
 def load_db():
-    """Same two-candidate pattern as overhead_audit.py::load_db()."""
-    candidates = [
-        "data/usage.db",
-        os.path.expanduser("~/.burnctl/data/usage.db"),
-    ]
-    for p in candidates:
-        if os.path.exists(p):
-            return connect_existing(p)
-    return None
+    """Open the one burnctl DB, or None when there is none yet.
+
+    Resolution is db.resolved_db_path() -- the single order, shared with
+    get_conn(). Every module here used to carry its own copy of the candidate
+    list, starting with the cwd-relative "data/usage.db", so the SAME missing
+    file was reported under a different path per command (absolute from
+    cli.py, relative from here).
+    """
+    from db import resolved_db_path
+    p = resolved_db_path()
+    return connect_existing(p) if p else None
 
 
 def _mask_project(name, mask_map, reveal):

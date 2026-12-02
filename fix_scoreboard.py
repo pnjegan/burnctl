@@ -26,16 +26,21 @@ import json
 
 
 def load_db():
-    candidates = [
-        "data/usage.db",
-        os.path.expanduser("~/.burnctl/data/usage.db"),
-    ]
-    for p in candidates:
-        if os.path.exists(p):
-            conn = connect_existing(p)
-            conn.row_factory = sqlite3.Row
-            return conn
-    return None
+    """Open the one burnctl DB, or None when there is none yet.
+
+    Resolution is db.resolved_db_path() -- the single order, shared with
+    get_conn(). Every module here used to carry its own copy of the candidate
+    list, starting with the cwd-relative "data/usage.db", so the SAME missing
+    file was reported under a different path per command (absolute from
+    cli.py, relative from here).
+    """
+    from db import resolved_db_path
+    p = resolved_db_path()
+    if not p:
+        return None
+    conn = connect_existing(p)
+    conn.row_factory = sqlite3.Row
+    return conn
 
 
 def _verdict_icon(verdict):

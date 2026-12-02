@@ -58,14 +58,9 @@ def load_db(path=None):
     maintainer path."""
     if path:
         return connect_existing(path)
-    candidates = [
-        "data/usage.db",
-        os.path.expanduser("~/.burnctl/data/usage.db"),
-    ]
-    for p in candidates:
-        if os.path.exists(p):
-            return connect_existing(p)
-    return None
+    from db import resolved_db_path
+    p = resolved_db_path()
+    return connect_existing(p) if p else None
 
 
 def to_epoch(value):

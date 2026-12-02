@@ -43,23 +43,32 @@ def _open_or_raise(resolved):
 
 
 def resolve_db_path(db_path=DB_DEFAULT):
-    """Locate the usage.db file across install layouts.
+    """Locate the usage.db file. Returns an ABSOLUTE path, or None.
 
     Lookup order:
-      1. The path passed in, if it exists (covers cwd-relative + absolute)
-      2. ~/.burnctl/data/usage.db  (npm/git-clone install via bin/burnctl.js)
-      3. <script_dir>/data/usage.db (dev/clone install — burn_rate.py adjacent to data/)
+      1. An explicitly passed path, if it exists (callers that already
+         resolved one, and tests that point at a temp DB)
+      2. db.resolved_db_path() — THE shared order, the same one get_conn()
+         opens with
+      3. the module default `data/usage.db`, relative to the cwd, if it
+         exists and nothing above did (kept so an existing dev layout does
+         not stop resolving)
 
-    Returns the resolved path string, or None if no DB is found anywhere.
+    This used to carry its own three-candidate order whose first hit was the
+    cwd-relative default, returned verbatim. That is why the unusable-DB
+    message named `data/usage.db` from block/burnrate/loops/statusline and an
+    absolute path from everything else: one missing file, two spellings. The
+    path is absolute here so there is one spelling, and the ORDER now lives in
+    db.py only.
     """
+    if db_path and db_path != DB_DEFAULT and os.path.exists(db_path):
+        return os.path.abspath(db_path)
+    from db import resolved_db_path as _shared
+    shared = _shared()
+    if shared:
+        return os.path.abspath(shared)
     if db_path and os.path.exists(db_path):
-        return db_path
-    install_db = Path.home() / ".burnctl" / "data" / "usage.db"
-    if install_db.exists():
-        return str(install_db)
-    script_db = Path(__file__).parent / "data" / "usage.db"
-    if script_db.exists():
-        return str(script_db)
+        return os.path.abspath(db_path)
     return None
 
 

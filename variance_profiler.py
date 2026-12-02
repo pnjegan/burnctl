@@ -21,21 +21,17 @@ from collections import defaultdict
 
 
 def load_db():
-    """Locate usage.db without baking in any maintainer-specific paths.
+    """Open the one burnctl DB, or None when there is none yet.
 
-    Lookup order:
-      1. data/usage.db  (relative to current working directory)
-      2. ~/.burnctl/data/usage.db  (npm/git-clone install convention)
-    Returns sqlite3 Connection or None.
+    Resolution is db.resolved_db_path() -- the single order, shared with
+    get_conn(). Every module here used to carry its own copy of the candidate
+    list, starting with the cwd-relative "data/usage.db", so the SAME missing
+    file was reported under a different path per command (absolute from
+    cli.py, relative from here).
     """
-    candidates = [
-        "data/usage.db",
-        os.path.expanduser("~/.burnctl/data/usage.db"),
-    ]
-    for c in candidates:
-        if os.path.exists(c):
-            return connect_existing(c)
-    return None
+    from db import resolved_db_path
+    p = resolved_db_path()
+    return connect_existing(p) if p else None
 
 
 def cv(values):

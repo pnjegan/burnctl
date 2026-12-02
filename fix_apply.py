@@ -24,19 +24,17 @@ from pathlib import Path
 
 
 def load_db():
-    """3-tier resolution matching burn_rate.resolve_db_path():
-       cwd/data/usage.db → ~/.burnctl/data/usage.db → script_dir/data/usage.db.
+    """Open the one burnctl DB, or None when there is none yet.
+
+    Resolution is db.resolved_db_path() -- the single order, shared with
+    get_conn(). Every module here used to carry its own copy of the candidate
+    list, starting with the cwd-relative "data/usage.db", so the SAME missing
+    file was reported under a different path per command (absolute from
+    cli.py, relative from here).
     """
-    candidates = [
-        "data/usage.db",
-        os.path.expanduser("~/.burnctl/data/usage.db"),
-        os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                     "data", "usage.db"),
-    ]
-    for p in candidates:
-        if os.path.exists(p):
-            return connect_existing(p)
-    return None
+    from db import resolved_db_path
+    p = resolved_db_path()
+    return connect_existing(p) if p else None
 
 
 def _ensure_applied_at_column(conn):
