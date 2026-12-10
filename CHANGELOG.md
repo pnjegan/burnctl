@@ -4625,6 +4625,17 @@ Packaging:
   same refusal recorded in Session 60 for the `files[]` line. Everything else
   in this release is prepared; a human must set `"version": "4.6.0"` before
   tagging or publishing, and `--version` will report 4.5.9 until they do.
+- **Correction, 2026-12-10:** the version string is now set, so the bullet
+  above no longer describes this branch. `29900b2` set `package.json` to
+  `4.6.0` on `v5.0-session-1`; `python3 cli.py --version` and `node
+  bin/burnctl.js --version` both report `4.6.0`. The bullet stands as the record
+  of *why* the release commit shipped without it -- that history is accurate --
+  but its closing clause ("`--version` will report 4.5.9 until they do") is now
+  false, and prose asserting a gap that is closed is the drift this release
+  elsewhere set out to correct. `tests/test_release_version_contract.py` makes
+  the version and the release notes fail a test if they part company again.
+  Still genuinely not done from that bullet: the `v4.6.0` tag and `npm publish`,
+  both human actions, which is why the bullet below remains true.
 - The published npm package is 4.5.9 until a human runs `npm publish`, so
   `brief`, `import-chats`, the fresh-install fixes and the shipped rate table
   reach users only at that point.
