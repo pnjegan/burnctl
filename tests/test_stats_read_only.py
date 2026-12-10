@@ -27,7 +27,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO not in sys.path:
     sys.path.insert(0, REPO)
 
-from tests.test_fresh_env_commands import _build_shipped_tree, _env  # noqa: E402
+from tests.test_fresh_env_commands import (  # noqa: E402
+    _build_shipped_tree, _db_path_in, _env)
 
 SESSION = "11111111-2222-3333-4444-555555555555"
 
@@ -67,7 +68,7 @@ def _sandbox():
     env = _env(home)
     subprocess.run([sys.executable, "-c", "import db; db.init_db()"],
                    cwd=tmp, env=env, capture_output=True, timeout=60, check=True)
-    return tmp, home, env, os.path.join(tmp, "data", "usage.db")
+    return tmp, home, env, _db_path_in(tmp, env)
 
 
 def _run(tmp, env, *args, timeout=120):

@@ -8,7 +8,53 @@ import re
 
 from crypto import decrypt as _crypto_decrypt
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "usage.db")
+_PKG_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "data", "usage.db")
+_USER_DB_PATH = os.path.expanduser("~/.burnctl/data/usage.db")
+
+
+def _default_db_path():
+    """Where THIS install keeps its database. Reads stay compatible; creates
+    stay out of the package.
+
+    Resolving a database from the installed module's own location is deliberate
+    (`8a674e9`) and is kept -- it is what lets burnctl find its data regardless
+    of which directory you run it from. CREATING one there was the bug:
+    init_db() called _open_or_create(DB_PATH), so a fresh install wrote inside
+    the package directory, with two consequences.
+
+      * `npm i -g burnctl` installs under a root-owned prefix, so
+        _open_or_create's makedirs + connect raise PermissionError for a
+        non-root user on first run -- the install simply cannot make its DB.
+      * Under `npx` the package directory IS the npm cache, so user data lands
+        in disposable storage. Measured 2026-12-10: 6,983 sessions in
+        ~/.npm/_npx/<hash>/node_modules/burnctl/data/usage.db, which a cache
+        eviction or a version bump orphans silently. The same mechanism is why
+        `work-timeline` printed a real timeline from an empty directory, which
+        daily_qa.py:213 scores DOD as a BUG-1 regression.
+
+    Order, and why each rung is where it is:
+
+      1. $BURNCTL_DB -- an operator or a sandbox saying so explicitly wins over
+         any inference.
+      2. An existing package-local data/usage.db. Every install predating this
+         function keeps its data there, the maintainer's live 81 MB file among
+         them. Honouring an existing file is what makes this change incapable of
+         losing anybody's data: nothing is moved, nothing is migrated, and a
+         populated install resolves exactly where it did before.
+      3. ~/.burnctl/data/usage.db for everyone else -- already this module's
+         second known layout, so a new install lands on an established path
+         rather than an invented one.
+    """
+    env = os.environ.get("BURNCTL_DB")
+    if env:
+        return os.path.abspath(os.path.expanduser(env))
+    if os.path.exists(_PKG_DB_PATH):
+        return _PKG_DB_PATH
+    return _USER_DB_PATH
+
+
+DB_PATH = _default_db_path()
 
 
 class UnusableDatabase(sqlite3.DatabaseError):
@@ -110,7 +156,7 @@ def resolved_db_path():
     duplicating the candidate list, so any path-integrity proof (e.g. the A11
     identical-DB-path obligation) validates the exact order the real code opens.
     """
-    for path in (DB_PATH, os.path.expanduser("~/.burnctl/data/usage.db")):
+    for path in (DB_PATH, _USER_DB_PATH):
         if os.path.exists(path):
             return path
     return None
@@ -1759,8 +1805,17 @@ def dismiss_insight(conn, insight_id):
 
 
 def get_db_size_mb():
+    """Size of the database actually in use, or 0 if there is none.
+
+    Was os.path.getsize(DB_PATH), which reported 0 for any user whose live DB
+    was the ~/.burnctl one -- DB_PATH names where a database WOULD be created,
+    resolved_db_path() names the one that exists.
+    """
+    path = resolved_db_path()
+    if path is None:
+        return 0
     try:
-        return round(os.path.getsize(DB_PATH) / (1024 * 1024), 2)
+        return round(os.path.getsize(path) / (1024 * 1024), 2)
     except OSError:
         return 0
 

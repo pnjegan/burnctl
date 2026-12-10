@@ -87,6 +87,22 @@ def _build_shipped_tree():
     return tmp, home
 
 
+def _db_path_in(tmp, env):
+    """Where THIS install puts its database -- asked, not assumed.
+
+    The sandboxes used to hardcode os.path.join(tmp, "data", "usage.db"), which
+    silently encoded the package-local layout that db._default_db_path() exists
+    to stop creating: with the DB now created under the sandbox's own HOME, that
+    literal named a file nobody writes. Asking the app is the repo's own remedy
+    for the pattern (rule A11, tests/test_friction_remedies_contract.py:26) and
+    leaves these tests indifferent to where resolution lands next.
+    """
+    r = subprocess.run([sys.executable, "-c", "import db; print(db.DB_PATH)"],
+                       cwd=tmp, env=env, capture_output=True, text=True,
+                       timeout=30, check=True)
+    return r.stdout.strip().splitlines()[-1]
+
+
 def _env(home):
     # BURNCTL_PIDFILE keeps the dashboard's single-instance lock inside the
     # sandbox. /tmp is outside the sandbox tree, so without it the LIVE

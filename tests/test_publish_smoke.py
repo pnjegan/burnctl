@@ -39,6 +39,11 @@ import unittest
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REAL_DB = os.path.join(REPO, "data", "usage.db")
 
+if REPO not in sys.path:
+    sys.path.insert(0, REPO)
+
+from tests.test_fresh_env_commands import _db_path_in  # noqa: E402
+
 
 def _sha(path):
     if not os.path.exists(path):
@@ -203,7 +208,7 @@ class TestFreshInstallSmoke(unittest.TestCase):
             [sys.executable, "-c", "import db; db.init_db()"],
             cwd=self.tmp, env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(init.returncode, 0, init.stderr)
-        dbp = os.path.join(self.tmp, "data", "usage.db")
+        dbp = _db_path_in(self.tmp, self.env)
         self.assertTrue(os.path.exists(dbp))
         conn = sqlite3.connect(dbp)
         conn.execute(

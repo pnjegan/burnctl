@@ -28,7 +28,8 @@ if REPO not in sys.path:
 
 import cli  # noqa: E402
 import scanner  # noqa: E402
-from tests.test_fresh_env_commands import _build_shipped_tree, _env  # noqa: E402
+from tests.test_fresh_env_commands import (  # noqa: E402
+    _build_shipped_tree, _db_path_in, _env)
 
 README = os.path.join(REPO, "README.md")
 
@@ -74,7 +75,7 @@ class StaleStatements(unittest.TestCase):
             subprocess.run([sys.executable, "-c", "import db; db.init_db()"],
                            cwd=tmp, env=_env(home), capture_output=True,
                            timeout=60, check=True)
-            conn = sqlite3.connect(os.path.join(tmp, "data", "usage.db"))
+            conn = sqlite3.connect(_db_path_in(tmp, _env(home)))
             sql = conn.execute(
                 "SELECT sql FROM sqlite_master WHERE type='index' "
                 "AND name='idx_sessions_sid_request'").fetchone()
