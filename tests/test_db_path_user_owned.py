@@ -170,5 +170,60 @@ class DbPathIsUserOwned(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
 
+class DefaultDbPathGuards(unittest.TestCase):
+    """The hardening around _default_db_path(), each case reproduced before the
+    guard was written."""
+
+    def _raw(self, pkg, env):
+        return subprocess.run([sys.executable, "-c", _PROBE], cwd=pkg, env=env,
+                              capture_output=True, text=True, timeout=30)
+
+    def test_relative_burnctl_db_is_refused_not_silently_anchored_to_cwd(self):
+        """os.path.abspath() would resolve it against the cwd, so one setting
+        would name a different database from each directory."""
+        root, pkg, home, env = _make_install(with_db=False)
+        try:
+            r = self._raw(pkg, dict(env, BURNCTL_DB="rel/usage.db"))
+            self.assertNotEqual(r.returncode, 0,
+                                "a relative BURNCTL_DB was accepted")
+            self.assertIn("must be an absolute path", r.stderr)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_blank_burnctl_db_falls_through_to_the_normal_order(self):
+        root, pkg, home, env = _make_install(with_db=True)
+        try:
+            info = _probe(pkg, dict(env, BURNCTL_DB="   "))
+            self.assertEqual(info["DB_PATH"],
+                             os.path.realpath(os.path.join(pkg, "data", "usage.db")))
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_a_directory_named_usage_db_is_not_taken_for_a_database(self):
+        """os.path.exists() answered True for a directory, which then escaped as
+        a raw sqlite3.OperationalError instead of UnusableDatabase."""
+        root, pkg, home, env = _make_install(with_db=False)
+        try:
+            os.makedirs(os.path.join(pkg, "data", "usage.db"))
+            info = _probe(pkg, env)
+            self.assertTrue(
+                info["DB_PATH"].startswith(os.path.realpath(home)),
+                f"a directory was accepted as the DB: {info['DB_PATH']}")
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_empty_home_does_not_put_the_database_at_the_filesystem_root(self):
+        """HOME="" made expanduser("~/x") return "/x", so the DB landed at
+        /.burnctl -- "Read-only file system" on a mac."""
+        root, pkg, home, env = _make_install(with_db=False)
+        try:
+            info = _probe(pkg, dict(env, HOME=""))
+            self.assertFalse(
+                info["DB_PATH"].startswith("/.burnctl"),
+                f"empty HOME placed the DB at the filesystem root: {info['DB_PATH']}")
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

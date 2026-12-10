@@ -203,7 +203,7 @@ class TestFreshInstallSmoke(unittest.TestCase):
         """When a DB with data exists, the guard is transparent: brief renders its
         normal table (exit 0), never the no-data message."""
         # Build a real, fully-schema'd DB with the app's own init_db() in the
-        # sandbox (creates <tmp>/data/usage.db), then insert a session row.
+        # sandbox -- wherever the app puts it -- then insert a session row.
         init = subprocess.run(
             [sys.executable, "-c", "import db; db.init_db()"],
             cwd=self.tmp, env=self.env, capture_output=True, text=True, timeout=30)
@@ -224,7 +224,11 @@ class TestFreshInstallSmoke(unittest.TestCase):
             self.assertNotIn("no burnctl data yet", (r.stdout + r.stderr).lower())
             self.assertIn("burnctl brief", r.stdout)   # the normal header rendered
         finally:
-            shutil.rmtree(os.path.join(self.tmp, "data"), ignore_errors=True)
+            # Remove the DB this test created, NOT a hardcoded <tmp>/data: the
+            # app now creates it under the sandbox HOME, so the old literal
+            # named a directory that does not exist and left the populated DB
+            # in place for every later test in this shared-fixture class.
+            shutil.rmtree(os.path.dirname(dbp), ignore_errors=True)
 
 
 if __name__ == "__main__":

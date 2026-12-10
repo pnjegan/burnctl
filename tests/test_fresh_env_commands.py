@@ -100,7 +100,18 @@ def _db_path_in(tmp, env):
     r = subprocess.run([sys.executable, "-c", "import db; print(db.DB_PATH)"],
                        cwd=tmp, env=env, capture_output=True, text=True,
                        timeout=30, check=True)
-    return r.stdout.strip().splitlines()[-1]
+    path = r.stdout.strip().splitlines()[-1]
+    # Containment, asserted rather than assumed. The literal these callers used
+    # to hardcode was inside the sandbox BY CONSTRUCTION; an answer from the app
+    # is not, so without this a resolution bug could silently point a test at
+    # the real ~/.burnctl database -- and tests that checksum the file before
+    # and after a command would then be racing the live daemon and passing
+    # vacuously. realpath both sides: macOS mkdtemp yields /var/... while the
+    # app resolves /private/var/...
+    roots = [os.path.realpath(p) for p in (tmp, env.get("HOME") or tmp)]
+    assert any(os.path.realpath(path).startswith(r) for r in roots), (
+        f"sandbox DB path escaped the sandbox: {path} not under any of {roots}")
+    return path
 
 
 def _env(home):

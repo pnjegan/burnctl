@@ -10,7 +10,49 @@ from crypto import decrypt as _crypto_decrypt
 
 _PKG_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "data", "usage.db")
-_USER_DB_PATH = os.path.expanduser("~/.burnctl/data/usage.db")
+
+
+def _user_home():
+    """The user's home, even when HOME is set but empty.
+
+    os.path.expanduser("~/x") returns "/x" for HOME="", so a wrapper that
+    exports an empty HOME would place the database at /.burnctl -- which then
+    fails with "Read-only file system" on a mac. An empty HOME is treated as an
+    absent one, which expanduser already resolves through the pwd database.
+    """
+    if os.environ.get("HOME"):
+        return os.path.expanduser("~")
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except (ImportError, KeyError, AttributeError):
+        return os.path.expanduser("~")
+
+
+_USER_DB_PATH = os.path.join(_user_home(), ".burnctl", "data", "usage.db")
+
+
+def _is_regular_file(path):
+    """True iff path is a regular file.
+
+    os.path.exists() also answers True for a DIRECTORY named usage.db, which
+    then propagates as a raw sqlite3.OperationalError out of _open_or_create
+    instead of this module's UnusableDatabase.
+
+    KNOWN LIMIT, not solved here: when the containing data/ directory is not
+    traversable -- the root-owned install this function exists for -- a stat
+    cannot distinguish "no database" from "a database I may not examine", and
+    this returns False either way. A populated but unreadable package-local DB
+    therefore goes unnoticed and a new one is created under the user's home. The
+    pre-existing behaviour was a bare PermissionError, which was louder but
+    equally unrecoverable. Surfacing it as UnusableDatabase needs a resolution
+    path that can report rather than only return, which is a wider change than
+    this one.
+    """
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return False
 
 
 def _default_db_path():
@@ -46,10 +88,20 @@ def _default_db_path():
          second known layout, so a new install lands on an established path
          rather than an invented one.
     """
-    env = os.environ.get("BURNCTL_DB")
+    env = (os.environ.get("BURNCTL_DB") or "").strip()
     if env:
-        return os.path.abspath(os.path.expanduser(env))
-    if os.path.exists(_PKG_DB_PATH):
+        expanded = os.path.expanduser(env)
+        if not os.path.isabs(expanded):
+            # os.path.abspath() would anchor it to the cwd, so one BURNCTL_DB
+            # would name a different database from each directory -- exactly the
+            # cwd-dependence `8a674e9` removed and this function's second rung
+            # exists to preserve. Loud beats silently splitting someone's data
+            # across two files; the variable is opt-in, so only a deliberate
+            # setting can reach this.
+            raise ValueError(
+                f"BURNCTL_DB must be an absolute path, got {env!r}")
+        return expanded
+    if _is_regular_file(_PKG_DB_PATH):
         return _PKG_DB_PATH
     return _USER_DB_PATH
 
