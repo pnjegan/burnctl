@@ -221,7 +221,7 @@ one-paragraph spec from Jegan before any code.** Flagged, not guessed.
 |---|-----|-----------------|--------|
 | a | Version string | Set `package.json:3` to `4.6.0`; add a test tying the version to a `## v<version>` CHANGELOG heading and to `_version.VERSION`. | **DO NOW** — RED→GREEN available: no `4.5.9` heading exists, `## v4.6.0` does (`CHANGELOG.md:4506`). |
 | d | DB path | `init_db()` creates under `~/.burnctl/data/usage.db`; `resolved_db_path()` still *reads* an existing package-local DB first; `get_db_size_mb()` uses the resolved path. | **DO NOW** — root cause proven in §3a/§4. |
-| b | daily_qa exit 2 | Subsumed by (d): the only product-caused DOD is `work-timeline`, whose cause *is* the package-local DB. The other 4 DOD are environmental (§3b, §3c) and the npx checks measure the published 4.5.9 (§3d). | **Fixed via (d); not independently achievable** — see §3d. |
+| b | daily_qa exit 2 | — | **NOT FIXED, and not fixable here.** See §7a: the original diagnosis of the *mechanism* was right, the conclusion that (d) closes it was wrong. |
 | c | PROJECT_MAP | — | **ALREADY DONE** — no commit. |
 | e | STORY-RENDER | — | **BLOCKED on spec** — §4. |
 
@@ -262,3 +262,126 @@ Also note: no `pytest` is installed for any interpreter on this host
 `/private/tmp/claude-501/s/558394477602/scratchpad/venv`. `npm test` →
 `scripts/check.sh` → `python3 -m pytest` will fail on this machine until
 `pytest` is installed into the interpreter `python3` resolves to.
+
+
+---
+
+# 7. Final status — corrections and the gate
+
+Five commits on `v5.0-session-1`, nothing pushed. Two independent verifiers
+(fresh context, adversarial) reviewed fixes (a) and (d); both found real
+problems, and the problems they found are recorded here rather than only in the
+commits that caused them.
+
+## 7a. CORRECTION: fix (d) does NOT fix daily_qa's exit 2
+
+§3a and §5 originally concluded that because the `work-timeline` DOD is caused by
+the package-local DB, fixing the DB path would close it. **That conclusion was
+wrong**, and `d65b06d` retracts it.
+
+The diagnosis of the mechanism stands: `work-timeline` printed `sessions rows:
+6983` from an empty directory because `db.py` resolved the DB from the package,
+and the warm npx cache held one. What does not follow is that fix (d) makes the
+check pass. Resolution is cwd-independent before **and after** the fix — that is
+deliberate (`8a674e9`) and is preserved. Verified after the fix, with a database
+only under HOME and cwd `/private/tmp`:
+
+```
+resolved = <HOME>/.burnctl/data/usage.db
+size_mb  = 4.39
+```
+
+So `score_work_timeline`'s premise — "work-timeline from /tmp MUST say no DB"
+(`daily_qa.py:214`) — is unsatisfiable for **any** user who has data, in any
+directory. The check conflates "fresh directory" with "fresh install", and only
+the second was ever a thing burnctl could detect. Rung 2 of the new resolver
+also still honours an existing npx-cache DB by design, so the specific DOD that
+exposed all this still fires on this machine.
+
+What fix (d) genuinely changes: no **new** database is created inside a package
+directory. The stale 4.6 MB cache DB at
+`~/.npm/_npx/d0dddc77cc2caad7/node_modules/burnctl/data/usage.db` is untouched —
+it holds real session data and deleting it is not a code change to make
+unprompted. Clearing it is a one-line operator action if you want that check to
+go green on this host.
+
+**Therefore item (b) has no code fix.** Either `score_work_timeline` should be
+rewritten to test what it means (a fresh *install*: no DB on any resolver path,
+which it can assert directly instead of inferring from cwd), or the npx-based
+checks should be dropped from the pre-publish gate because they measure the
+published artifact (§3d). Both are design decisions, not fixes.
+
+## 7b. CORRECTION: the test-count baseline
+
+§6's `384 passed, 2 failed` is correct **for `4de9515`**, the session's starting
+point. It was then wrongly reused in `0c0a3b9`'s message as that commit's own
+baseline. The per-commit figures, measured in-repo:
+
+| Tree | passed | skipped | failed |
+|---|---|---|---|
+| `4de9515` (session start) | 384 | 1 | 2 |
+| `90fd47b` (parent of the DB fix) | 391 | 1 | 2 |
+| `0c0a3b9` (DB fix) | 396 | 1 | 1 |
+| `d65b06d` (hardening) | **400** | **1** | **1** |
+
+A `git archive` export reads one lower, because
+`tests/test_tarball_no_maintainer_names.py` skips without a git work tree.
+
+## 7c. The one remaining failure, unchanged all session
+
+`tests/test_unusable_db_one_path_form.py::OnePathForm::test_message_is_identical_across_db_backed_commands`
+— macOS-only, pre-existing, untouched by any commit here, and not a product
+defect: the sandbox mask at `:58` is the literal `r"/tmp/[^/]+/"`, which never
+matches macOS's `/private/var/folders/.../T/...`, so 31 identical messages read
+as 31 distinct forms. The product output is in fact identical across all 31
+commands. Fixing it is a one-line change to the mask, deliberately left out of
+this queue as unrelated to 4.6.0.
+
+The session's other starting failure, `tests/test_publish_smoke.py:127`, is now
+green: fix (d) resolves `DB_PATH` through the sandbox's own HOME instead of a
+realpath'd package directory, so the prefix comparison holds.
+
+## 7d. Open decision for Jegan — the one thing that should not ship unratified
+
+Fix (d) changes the default data location **for every new install**: a fresh
+install now creates `~/.burnctl/data/usage.db` instead of
+`<package>/data/usage.db`. Existing installs are provably unaffected (rung 2
+honours any package-local DB; a verifier confirmed this against a copy of the
+real 6,983-session database, byte-identical resolution before and after). But
+once published, new users' data starts landing in the new place, and that is
+hard to walk back.
+
+The narrower alternative, if you prefer minimum change: create package-local
+when the directory is writable and fall back to `~/.burnctl` only when it is
+not. That fixes the root-owned install named in the blocker and nothing else —
+it leaves `npx` users' data in the disposable npm cache. It is a two-line
+change to `_default_db_path()`.
+
+## 7e. Checks before you publish, found while working
+
+- **`npm whoami` → `ENEEDAUTH`.** npm is not authenticated on this machine;
+  `npm publish` will fail until `npm login`.
+- **`pytest` is not installed for any interpreter here** (`python3` is 3.15.2),
+  so `npm test` → `scripts/check.sh` cannot run. This session used a throwaway
+  venv. Install pytest into the interpreter `python3` resolves to before relying
+  on the repo's own gate.
+- **Verify the production host's layout before deploying (d).** The 81 MB
+  database this fix is careful not to move is documented at
+  `CHANGELOG.md:4185-4190` as `/root/projects/...`, i.e. a different host; there
+  is no 81 MB DB on this machine (`data/` here holds only `.gitkeep`). On any
+  host where `<repo>/data/usage.db` exists, rung 2 keeps it. On a host where it
+  does **not**, burnctl will now start a fresh DB at `~/.burnctl` rather than
+  create the old one — so confirm the file is there before restarting any pm2 or
+  cron job that runs from a checkout.
+- **Two documents now contradict the code and were left alone**, being outside
+  this queue: `docs/PUBLISH-READINESS.md:79` states gate D5 as "No `BURNCTL_DB`
+  env override … No escape hatch when the package dir is unwritable" — fix (d)
+  implements both; and `README.md:292`/`:325` still tell users their data is at
+  `data/usage.db`.
+
+## 7f. Items not done
+
+- **(b) daily_qa exit 2** — no code fix exists; needs a design decision (§7a).
+- **(c) PROJECT_MAP** — already done before this session (§4). No commit.
+- **(e) STORY-RENDER** — blocked on a spec. Zero references in the repo; the
+  output target and what a drift test would assert are undetermined (§4).
