@@ -68,6 +68,21 @@ WASTE_TEMPLATES = {
             "  before continuing.",
         ],
     },
+    "rerun_after_compaction": {
+        "heading": "Don't pay twice for subagent work",
+        "lines": [
+            "- Before spawning a subagent, check whether an earlier subagent",
+            "  in this session already answered the same question. If the",
+            "  context was compacted, the answer may be gone from view but",
+            "  was already paid for.",
+            "- Write a subagent's result into a file or a message as soon as",
+            "  it returns. A result that only exists in context is lost at the",
+            "  next auto-compaction, and the only way to get it back is to buy",
+            "  it again.",
+            "- Never re-issue an identical Task/Agent prompt to 'refresh' a",
+            "  result. Re-read the artifact it produced instead.",
+        ],
+    },
     "cost_outlier": {
         "heading": "Session cost guardrails",
         "lines": [

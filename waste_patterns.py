@@ -730,6 +730,45 @@ def detect_all(conn=None):
     except Exception as e:
         print(f"[waste_patterns] bad_compact detection error: {e}", file=__import__("sys").stderr)
 
+    # ── 5b: RERUN_AFTER_COMPACTION — the same subagent spawn re-issued after
+    #        an auto-compaction dropped its first result. See rerun_audit.py for
+    #        what is observed and what is inferred; the cost is measured from
+    #        the subagent transcript, not from sessions.cost_usd, because a
+    #        subagent's rows share the parent's session_id and cannot be split
+    #        out by that key. ──
+    rerun_count = 0
+    try:
+        from rerun_audit import scan_for_reruns
+        for ev in scan_for_reruns(days=WASTE_WINDOW_DAYS):
+            acct_row = conn.execute(
+                "SELECT account, project, COUNT(*) AS turns "
+                "FROM sessions WHERE session_id = ?",
+                (ev["session_id"],),
+            ).fetchone()
+            if not acct_row or not acct_row["project"]:
+                continue   # session not scanned into the DB -- nothing to attach to
+            account = acct_row["account"] or "all"
+            # None stays None: an unpriceable re-run cost is unknown, not 0.
+            waste = ev["duplicate_cost_usd"]
+            if waste is not None:
+                waste = round(float(waste), 4)
+            insert_waste_event(
+                conn, ev["session_id"], acct_row["project"], account,
+                "rerun_after_compaction",
+                "high" if ev["issues"] > 2 else "medium",
+                acct_row["turns"] or 0, waste,
+                # The prompt is never stored -- only its fingerprint. See
+                # rerun_audit.spawn_fingerprint.
+                {k: ev[k] for k in (
+                    "fingerprint", "issues", "compactions_between",
+                    "dropped_tokens", "compaction_trigger", "duplicate_tokens",
+                    "attribution", "control_repeats_total")},
+            )
+            rerun_count += 1
+    except Exception as e:
+        print(f"[waste_patterns] rerun_after_compaction detection error: {e}",
+              file=__import__("sys").stderr)
+
     # ── 6: COST_ANOMALY — spend-anomaly surface (r1 robust-outlier /
     #        r2 weekly-acceleration / r3 spend-without-output). SURFACE ONLY:
     #        writes a flag + its evidence, never pauses/kills/throttles spend. ──

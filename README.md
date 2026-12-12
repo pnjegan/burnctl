@@ -215,6 +215,7 @@ burnctl block           # 5-hour rolling block totals
 burnctl subagent-audit  # subagent cost split per project
 burnctl overhead-audit  # session startup overhead trend
 burnctl compact-audit   # compaction rate per project
+burnctl rerun-audit     # subagent work paid for twice after a compaction
 burnctl variance [proj] # per-project cost variance with root-cause diagnosis
 burnctl statusline      # project-aware live context gauge for the CC statusline hook
 burnctl scan            # one-shot scan of new JSONL sessions

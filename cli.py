@@ -2085,6 +2085,12 @@ def cmd_overhead_audit():
     run_overhead_audit(_arg_days(30))
 
 
+def cmd_rerun_audit():
+    """`burnctl rerun-audit [days]` — subagent work paid for twice."""
+    from rerun_audit import run_rerun_audit
+    run_rerun_audit(_arg_days(30))
+
+
 def cmd_compact_audit():
     """`burnctl compact-audit [days]` — compaction rate per project."""
     from compact_audit import run_compact_audit
@@ -2571,6 +2577,7 @@ COMMANDS = {
     "subagent-audit": (cmd_subagent_audit, "Subagent cost split + chain depth; [days]"),
     "overhead-audit": (cmd_overhead_audit, "Session startup overhead per project; [days]"),
     "compact-audit": (cmd_compact_audit, "Compaction rate per project; [days]"),
+    "rerun-audit": (cmd_rerun_audit, "Subagent work re-run after compaction; [days]"),
     "fix-scoreboard": (cmd_fix_scoreboard, "Detect-fix-measure-prove loop, per fix and total"),
     "scoreboard": (cmd_fix_scoreboard, "Alias for fix-scoreboard"),
     "work-timeline": (cmd_work_timeline, "Unified CC + browser work timeline; --days N"),

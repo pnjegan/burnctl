@@ -73,6 +73,7 @@
     "overhead_audit.py",
     "peak_hour.py",
     "pricing.py",
+    "rerun_audit.py",
     "resume_audit.py",
     "scanner.py",
     "server.py",

@@ -208,7 +208,8 @@ def _run_command_corrupt(cmd):
 # Commands that never open the DB — they read ~/.claude JSONL or static config
 # only. Measured against a garbage sandbox DB: each exits 0 and reports no DB
 # error. They must still never traceback.
-_NO_DB = {"audit", "mcp-audit", "peak-hours", "resume-audit", "version-check"}
+_NO_DB = {"audit", "mcp-audit", "peak-hours", "rerun-audit", "resume-audit",
+          "version-check"}
 # `statusline` is a prompt hook firing every ~300ms: it only ever prints one
 # line and must keep exit 0. It still has to NAME an unreadable DB rather than
 # print zeros, which test_statusline_names_unusable_db asserts.

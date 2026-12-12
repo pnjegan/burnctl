@@ -178,6 +178,7 @@ def capture_baseline(conn, project, days_window=7, since_override=None):
         "repeated_reads": 0,
         "deep_no_compact": 0,
         "cost_outliers": 0,
+        "rerun_after_compaction": 0,
         "total": 0,
     }
     for r in waste_rows:
@@ -191,6 +192,8 @@ def capture_baseline(conn, project, days_window=7, since_override=None):
             waste["deep_no_compact"] = n
         elif pt == "cost_outlier":
             waste["cost_outliers"] = n
+        elif pt == "rerun_after_compaction":
+            waste["rerun_after_compaction"] = n
         waste["total"] += n
 
     # Token waste attribution — conservative per-turn scaling.
