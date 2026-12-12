@@ -1424,3 +1424,31 @@ TD-61  SQL cost aggregates across ~13 modules report short totals with no disclo
   - Two earlier commits each understated this list. It is written out in
     full here so the next change starts from the real blast radius rather
     than from another partial recollection.
+
+TD-62  rerun_after_compaction is registered in 2 of 9 pattern registries   incomplete-feature   fix_generator.py fix_tracker.py mcp_server.py   open   P3
+  - `fix_rules.WASTE_TEMPLATES` and `fix_tracker`'s baseline dict carry the
+    pattern, which is what makes the detect -> rule -> scoreboard chain work.
+    Seven further registries do not: `fix_generator.PROMPTS` (so
+    `burnctl fix generate` cannot produce a rule for it),
+    `fix_tracker.WASTE_PATTERN_LABELS` (label degrades to a lowercased
+    "rerun after compaction"), `fix_tracker.WASTE_PATTERNS`,
+    `compute_delta`'s per-pattern `_waste_delta` block,
+    `mcp_server._ALLOWED_WASTE_PATTERNS`, `coach.py`, `claudemd_audit.py`.
+  - All degrade gracefully -- verified: `waste`, `coach`, `insights`, `fixes`
+    and `fix-scoreboard` all exit 0 with a row present. The pattern-scoped
+    1 -> 0 (-100%) delta appears in `build_share_card` but not in the
+    fix-scoreboard table, so the scoreboard row is thin.
+
+TD-63  rerun-audit cost is an attribution by time and can be wrong   bug/cost-accuracy   rerun_audit.py   open   P2
+  - A spawn cannot be linked to its subagent transcript: measured, all 38
+    subagent transcripts carry `sourceToolAssistantUUID` and none of those
+    1,848 values matches any parent record uuid. So cost is attributed to the
+    nearest transcript starting after the re-issue.
+  - A review showed this reporting $25.00 for work that cost $0.00046 when an
+    unrelated expensive subagent started one second after a cheap re-run. The
+    detector now REFUSES to price when two transcripts start within
+    `_ATTRIBUTION_WINDOW` (120s), which trades a wrong number for an honest
+    "unknown" but leaves genuinely concurrent re-runs unpriced.
+  - A real fix needs a spawn -> transcript link. If the client ever writes the
+    spawning tool_use id into the subagent transcript, attribution becomes
+    exact and this whole class of error disappears.

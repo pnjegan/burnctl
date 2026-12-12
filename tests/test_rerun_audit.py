@@ -52,13 +52,29 @@ def _spawn(ts, tool_id, desc, prompt, rtype="assistant", subagent="general"):
     return rec
 
 
+def _result(ts, tool_id, text="done", is_error=False):
+    """The tool_result for a spawn. Without one the detector cannot know the
+    first run succeeded, and correctly refuses to call the repeat a re-run."""
+    rec = {"type": "user", "uuid": f"r-{tool_id}",
+           "message": {"role": "user", "content": [{
+               "type": "tool_result", "tool_use_id": tool_id,
+               "content": [{"type": "text", "text": text}],
+               "is_error": is_error}]}}
+    if ts is not None:
+        rec["timestamp"] = _iso(ts)
+    return rec
+
+
 def _compaction(ts, dropped=210660, pre=238558, post=27898):
-    return {
-        "type": "system", "uuid": f"c-{ts}", "timestamp": _iso(ts),
+    rec = {
+        "type": "system", "uuid": f"c-{ts}",
         "compactMetadata": {"trigger": "auto", "preTokens": pre,
                             "postTokens": post,
                             "cumulativeDroppedTokens": dropped},
     }
+    if ts is not None:
+        rec["timestamp"] = _iso(ts)
+    return rec
 
 
 def _usage_rec(ts, model, inp=40000, out=4000, cache_read=0, c5=0):
@@ -105,6 +121,7 @@ class RerunIsDetectedAndPriced(_Fixture):
     def _build(self, model="claude-opus-5"):
         self._write_parent([
             _spawn(T0 + 100, "toolu_A", "audit the thing", "do the audit"),
+            _result(T0 + 200, "toolu_A"),
             _compaction(T0 + 500),
             _spawn(T0 + 900, "toolu_B", "audit the thing", "do the audit"),
         ])
@@ -149,8 +166,9 @@ class RerunIsDetectedAndPriced(_Fixture):
         ]
         for r in recs:
             c = r.get("message", {}).get("content")
-            if c:
+            if c and c[0].get("type") == "tool_use":
                 c[0]["name"] = "Task"
+        recs.insert(1, _result(T0 + 200, "toolu_A"))
         self._write_parent(recs)
         self._write_subagent("bbb222", [_usage_rec(T0 + 950, "claude-opus-5")])
         self.assertEqual(len(rerun_audit.scan_for_reruns(days=36500, base=self.root)), 1)
@@ -164,6 +182,7 @@ class ThingsThatOnlyLookLikeReruns(_Fixture):
         every apparent repeat on this machine actually was."""
         self._write_parent([
             _spawn(T0 + 100, "toolu_A", "audit", "do it"),
+            _result(T0 + 200, "toolu_A"),
             _spawn(None, "toolu_A", "audit", "do it", rtype="api-request-blob"),
             _compaction(T0 + 500),
         ])
@@ -183,6 +202,7 @@ class ThingsThatOnlyLookLikeReruns(_Fixture):
         """
         self._write_parent([
             _spawn(T0 + 100, "toolu_A", "audit", "do it"),
+            _result(T0 + 200, "toolu_A"),
             _compaction(T0 + 500),
             # Same tool_use id => same spawn, replayed into the log late.
             _spawn(T0 + 900, "toolu_A", "audit", "do it",
@@ -209,6 +229,7 @@ class ThingsThatOnlyLookLikeReruns(_Fixture):
     def test_a_repeat_with_no_compaction_between_is_control_not_a_finding(self):
         self._write_parent([
             _spawn(T0 + 100, "toolu_A", "audit", "do it"),
+            _result(T0 + 200, "toolu_A"),
             _spawn(T0 + 900, "toolu_B", "audit", "do it"),
             _compaction(T0 + 2000),   # after both, so not between
         ])
@@ -218,6 +239,7 @@ class ThingsThatOnlyLookLikeReruns(_Fixture):
     def test_two_different_spawns_are_not_a_rerun(self):
         self._write_parent([
             _spawn(T0 + 100, "toolu_A", "audit the thing", "do the audit"),
+            _result(T0 + 200, "toolu_A"),
             _compaction(T0 + 500),
             _spawn(T0 + 900, "toolu_B", "something else", "different work"),
         ])
@@ -228,6 +250,7 @@ class ThingsThatOnlyLookLikeReruns(_Fixture):
         self._write_parent([_compaction(T0 + 500)])
         self._write_subagent("aaa111", [
             _spawn(T0 + 100, "toolu_A", "audit", "do it"),
+            _result(T0 + 150, "toolu_A"),
             _compaction(T0 + 300),
             _spawn(T0 + 400, "toolu_B", "audit", "do it"),
             _usage_rec(T0 + 450, "claude-opus-5"),
@@ -254,9 +277,6 @@ class FingerprintIsSafeAndStable(unittest.TestCase):
         self.assertIsNone(rerun_audit.spawn_fingerprint({}))
         self.assertIsNone(rerun_audit.spawn_fingerprint(None))
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TheChainFromDetectionToProof(unittest.TestCase):
@@ -369,7 +389,9 @@ class TheChainFromDetectionToProof(unittest.TestCase):
             "issues": 2, "compactions_between": 1, "dropped_tokens": 210660,
             "compaction_trigger": "auto", "duplicate_tokens": 44000,
             "duplicate_cost_usd": 0.30, "attribution": "test",
-            "control_repeats_total": 0,
+            "cost_partial": False, "earlier_outcomes": ["ok"],
+            "control_repeats_without_compaction": 0,
+            "control_repeats_total": 0, "retries_excluded_total": 0,
         }]
         try:
             waste_patterns.detect_all(self.conn)
@@ -382,3 +404,228 @@ class TheChainFromDetectionToProof(unittest.TestCase):
         self.assertAlmostEqual(row[1], 0.30, places=4)
         self.assertNotIn("prompt", row[2],
                          "the spawn prompt must never be stored")
+
+class FalsePositivesAnAdversarialReviewFound(_Fixture):
+    """Each test here reproduces a way this detector told a user they had
+    wasted money when they had not. All four were built from scratch by an
+    independent review of the first version and all four fired, one of them
+    overstating by roughly five orders of magnitude.
+
+    They are the reason the detector now reads tool_results, refuses ambiguous
+    attribution, and drops unmeasured candidates. Without these tests those
+    guards look like over-caution and the next change will remove them.
+    """
+
+    def test_an_unrelated_concurrent_subagent_is_not_priced_as_the_rerun(self):
+        """The worst one: $25.00 reported for $0.00046 of work.
+
+        A cheap re-run is re-issued, and one second later an unrelated
+        expensive agent starts. "Earliest transcript after the re-issue" picked
+        the expensive one and printed its whole cost under the cheap spawn's
+        label. Two candidates inside the window can no longer be told apart by
+        time, so neither is priced.
+        """
+        self._write_parent([
+            _spawn(T0 + 100, "toolu_A", "cheap audit", "do the audit"),
+            _result(T0 + 200, "toolu_A"),
+            _compaction(T0 + 500),
+            _spawn(T0 + 900, "toolu_B", "cheap audit", "do the audit"),
+        ])
+        # The real re-run: tiny.
+        self._write_subagent("cheap1", [
+            _usage_rec(T0 + 950, "claude-haiku-5-5", inp=2000, out=1000)])
+        # An unrelated reviewer, one second later: enormous.
+        self._write_subagent("huge01", [
+            _usage_rec(T0 + 951, "claude-opus-5", inp=4000000, out=200000)])
+        ev = rerun_audit.scan_for_reruns(days=36500, base=self.root)
+        for e in ev:
+            self.assertIsNone(
+                e["duplicate_cost_usd"],
+                "two candidates in the window must not be priced at all")
+            self.assertIn("ambiguous", e["attribution"])
+            self.assertNotEqual(e["duplicate_tokens"], 4200000,
+                                "the unrelated agent's tokens were attributed")
+
+    def test_a_failed_first_run_is_a_retry_not_work_paid_for_twice(self):
+        """Re-issuing an identical prompt is the normal response to a failure,
+        and then the second run is the ONLY run. The detector used to read
+        tool_use blocks only, so it never saw is_error."""
+        self._write_parent([
+            _spawn(T0 + 100, "toolu_A", "audit", "do it"),
+            _result(T0 + 200, "toolu_A", text="boom", is_error=True),
+            _compaction(T0 + 500),
+            _spawn(T0 + 900, "toolu_B", "audit", "do it"),
+        ])
+        self._write_subagent("bbb222", [_usage_rec(T0 + 950, "claude-opus-5")])
+        self.assertEqual(
+            rerun_audit.scan_for_reruns(days=36500, base=self.root), [],
+            "a retry after an error is not a re-run")
+
+    def test_an_interrupted_first_run_is_a_retry(self):
+        self._write_parent([
+            _spawn(T0 + 100, "toolu_A", "audit", "do it"),
+            _result(T0 + 200, "toolu_A",
+                    text="[Request interrupted by user]"),
+            _compaction(T0 + 500),
+            _spawn(T0 + 900, "toolu_B", "audit", "do it"),
+        ])
+        self._write_subagent("bbb222", [_usage_rec(T0 + 950, "claude-opus-5")])
+        self.assertEqual(
+            rerun_audit.scan_for_reruns(days=36500, base=self.root), [])
+
+    def test_a_first_run_with_no_result_at_all_is_not_a_finding(self):
+        """Nothing in the transcript says the first spawn ever returned, so
+        there is no basis for claiming its result was paid for and lost."""
+        self._write_parent([
+            _spawn(T0 + 100, "toolu_A", "audit", "do it"),
+            _compaction(T0 + 500),
+            _spawn(T0 + 900, "toolu_B", "audit", "do it"),
+        ])
+        self._write_subagent("bbb222", [_usage_rec(T0 + 950, "claude-opus-5")])
+        self.assertEqual(
+            rerun_audit.scan_for_reruns(days=36500, base=self.root), [])
+
+    def test_a_candidate_with_no_measurable_transcript_is_not_recorded(self):
+        """The floor read `if tokens and tokens < MIN`, and 0 is falsy, so a
+        pruned transcript passed through with no tokens, no cost, and was
+        written to waste_events as a finding."""
+        self._write_parent([
+            _spawn(T0 + 100, "toolu_A", "audit", "do it"),
+            _result(T0 + 200, "toolu_A"),
+            _compaction(T0 + 500),
+            _spawn(T0 + 900, "toolu_B", "audit", "do it"),
+        ])
+        # No subagent transcripts on disk at all.
+        self.assertEqual(
+            rerun_audit.scan_for_reruns(days=36500, base=self.root), [],
+            "a finding with nothing measured is not a finding")
+
+    def test_a_tiny_rerun_is_below_the_noise_floor(self):
+        self._write_parent([
+            _spawn(T0 + 100, "toolu_A", "audit", "do it"),
+            _result(T0 + 200, "toolu_A"),
+            _compaction(T0 + 500),
+            _spawn(T0 + 900, "toolu_B", "audit", "do it"),
+        ])
+        self._write_subagent("bbb222", [
+            _usage_rec(T0 + 950, "claude-opus-5", inp=10, out=5)])
+        self.assertEqual(
+            rerun_audit.scan_for_reruns(days=36500, base=self.root), [])
+
+    def test_deliberate_repetition_is_still_reported_but_never_as_proven(self):
+        """A /loop or a scheduled task produces the positive shape exactly, and
+        the transcript cannot distinguish it from waste. So it IS reported --
+        suppressing it would hide real re-runs -- but the event must carry the
+        counts that let an operator see the control is uninformative, and this
+        repo ships /loop and loop_driver.py, so the case is not hypothetical.
+        """
+        recs = []
+        for i, tid in enumerate(("t1", "t2", "t3")):
+            recs.append(_compaction(T0 + 400 + i * 1000))
+            recs.append(_spawn(T0 + 500 + i * 1000, tid, "nightly", "same job"))
+            recs.append(_result(T0 + 600 + i * 1000, tid))
+        self._write_parent(recs)
+        self._write_subagent("aaa111", [_usage_rec(T0 + 1600, "claude-opus-5")])
+        ev = rerun_audit.scan_for_reruns(days=36500, base=self.root)
+        self.assertTrue(ev, "a deliberate repeat still looks like a re-run")
+        e = ev[0]
+        self.assertEqual(e["control_repeats_without_compaction"], 0)
+        self.assertIn("control_repeats_total", e)
+        self.assertIn("retries_excluded_total", e)
+
+    def test_an_undated_compaction_is_not_counted_as_reassurance(self):
+        """control is read as evidence against the pattern, so a repeat that
+        might straddle an undated compaction must not be counted there. It is
+        unknown, not clean."""
+        self._write_parent([
+            _spawn(T0 + 100, "toolu_A", "audit", "do it"),
+            _result(T0 + 200, "toolu_A"),
+            _compaction(None),          # undated: cannot be placed
+            _spawn(T0 + 900, "toolu_B", "audit", "do it"),
+        ])
+        self._write_subagent("bbb222", [_usage_rec(T0 + 950, "claude-opus-5")])
+        p = os.path.join(self.proj, self.sid + ".jsonl")
+        comps, spawns = rerun_audit.read_parent(p, None)
+        across, control, retries = rerun_audit.find_reruns(comps, spawns)
+        self.assertEqual(control, [],
+                         "an unplaceable compaction is not reassurance")
+        self.assertEqual(across, [], "nor is it a finding")
+
+    def test_a_partly_unpriced_transcript_is_marked_partial(self):
+        """cost_partial was computed and then dropped, so a dollar figure
+        covering 10% of the tokens printed beside it carried no marker."""
+        self._write_parent([
+            _spawn(T0 + 100, "toolu_A", "audit", "do it"),
+            _result(T0 + 200, "toolu_A"),
+            _compaction(T0 + 500),
+            _spawn(T0 + 900, "toolu_B", "audit", "do it"),
+        ])
+        self._write_subagent("bbb222", [
+            _usage_rec(T0 + 950, "claude-opus-5", inp=10000, out=1000),
+            _usage_rec(T0 + 960, "gpt-5.6-sol", inp=90000, out=9000),
+        ])
+        e = rerun_audit.scan_for_reruns(days=36500, base=self.root)[0]
+        self.assertTrue(e["cost_partial"],
+                        "a figure covering part of the tokens must say so")
+        self.assertIsNotNone(e["duplicate_cost_usd"])
+
+
+class NothingUserIdentifyingEscapes(_Fixture):
+    """run_rerun_audit's docstring promised "no prompts, no paths" while
+    printing the spawn description verbatim. A review printed an absolute path
+    and a plausible PII string straight out of that field."""
+
+    def test_a_pathlike_description_is_not_printed(self):
+        label = rerun_audit._safe_label("/Users/alice/carelink/.env")
+        self.assertNotIn("/Users", label)
+        self.assertNotIn(".env", label)
+
+    def test_digit_runs_that_could_be_identifiers_are_dropped(self):
+        label = rerun_audit._safe_label("Decrypt SSN 123456789 for alice@x.com")
+        self.assertNotIn("123456789", label)
+        self.assertNotIn("alice@x.com", label)
+        self.assertIn("Decrypt", label, "ordinary words survive")
+
+    def test_an_event_carries_no_source_path_and_no_prompt(self):
+        self._write_parent([
+            _spawn(T0 + 100, "toolu_A", "audit", "SECRETPROMPTTOKEN"),
+            _result(T0 + 200, "toolu_A"),
+            _compaction(T0 + 500),
+            _spawn(T0 + 900, "toolu_B", "audit", "SECRETPROMPTTOKEN"),
+        ])
+        self._write_subagent("bbb222", [_usage_rec(T0 + 950, "claude-opus-5")])
+        ev = rerun_audit.scan_for_reruns(days=36500, base=self.root)
+        blob = json.dumps(ev)
+        self.assertNotIn("SECRETPROMPTTOKEN", blob)
+        self.assertNotIn(self.root, blob,
+                         "a caller json.dumps()ing this must not leak paths")
+        self.assertNotIn("source_path", blob)
+
+
+class TheRendererNeverPrintsZeroForUnknown(_Fixture):
+
+    def test_an_all_unknown_set_has_no_dollar_total(self):
+        """`sum(priced)` of an empty list is 0, so the summary printed
+        "duplicate cost $0.0000, 1 unknown" -- the exact unknown-as-zero
+        mistake this module exists to refuse."""
+        import contextlib, io as _io
+        self._write_parent([
+            _spawn(T0 + 100, "toolu_A", "audit", "do it"),
+            _result(T0 + 200, "toolu_A"),
+            _compaction(T0 + 500),
+            _spawn(T0 + 900, "toolu_B", "audit", "do it"),
+        ])
+        self._write_subagent("bbb222", [
+            _usage_rec(T0 + 950, "gpt-5.6-sol", inp=40000, out=4000)])
+        buf = _io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rerun_audit.run_rerun_audit(days=36500, base=self.root)
+        out = buf.getvalue()
+        self.assertIn("unknown", out)
+        self.assertNotIn("$0.0000", out)
+        self.assertIn("ESTIMATE", out, "the attribution must be stated")
+        self.assertIn("not reassurance", out, "the control caveat must appear")
+
+
+if __name__ == "__main__":
+    unittest.main()

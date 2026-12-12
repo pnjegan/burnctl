@@ -56,11 +56,49 @@ detector and a fabricator.
 Cost of the duplicate is MEASURED where possible and `None` -- unknown -- where
 the model cannot be priced, never 0. Same rule as the scanner: an unknown cost
 is null, not zero.
+
+FOUR WAYS THIS DETECTOR LIED, and the guard for each. A review reproduced all
+four from scratch against the first version, one of them overstating by roughly
+five orders of magnitude. They are listed because each guard looks like
+over-caution until you know what it is for.
+
+  1. WRONG TRANSCRIPT. Attribution took the earliest subagent transcript
+     starting at or after the re-issue, with no sibling check. A cheap re-run
+     with an unrelated expensive agent starting one second later reported
+     $25.00 for work that cost $0.00046. Guard: when more than one transcript
+     starts inside the attribution window, refuse to price
+     ("ambiguous-multiple-candidates"). An unpriced honest finding beats a
+     priced wrong one.
+  2. RETRY AFTER FAILURE. The detector read only `tool_use` blocks, never the
+     `tool_result`. A first spawn that errored, was interrupted, or never
+     returned was scored as "work paid for twice" -- when in truth the second
+     run was the ONLY run. This is the most likely real-world trigger, since
+     re-issuing an identical prompt is exactly what one does after a failure.
+     Guard: results are read, and a repeat whose earlier issue did not succeed
+     is classified as a retry and excluded from findings.
+  3. DELIBERATE REPETITION. A /loop, a scheduled task, or "run that again"
+     produces the positive shape exactly. It cannot be distinguished from
+     waste by transcript alone, so it is not claimed to be: the control count
+     exists for this, and crucially the output no longer reads "Control: 0" as
+     if that were support -- in a session where every repeat straddles a
+     compaction, control is 0 BY CONSTRUCTION, which is the worst case rather
+     than the safest.
+  4. A FINDING WITH NO MEASUREMENT. The noise floor read
+     `if tokens and tokens < MIN`, and 0 is falsy, so a candidate whose
+     transcript was pruned -- no tokens, no cost -- passed straight through
+     and was written to waste_events. Guard: unmeasured candidates are counted
+     and reported, never recorded as waste.
+
+Nothing printed here carries a prompt, a path, or a filesystem-looking label.
+See _safe_label: the spawn `description` is free-form text written near the
+user's own work, and a review demonstrated it printing both an absolute path
+and a plausible PII string verbatim.
 """
 import glob
 import hashlib
 import json
 import os
+import re
 from collections import defaultdict
 
 try:
@@ -76,6 +114,10 @@ SPAWN_TOOLS = ("Task", "Agent")
 # A re-issue is only interesting if the work is non-trivial; a tiny repeated
 # spawn is noise, not money. Measured in tokens of the attributed transcript.
 _MIN_RERUN_TOKENS = 1000
+
+# Two transcripts starting this close together after a re-issue cannot be told
+# apart by time, so neither is priced. See attribute_cost.
+_ATTRIBUTION_WINDOW = 120.0
 
 
 def spawn_fingerprint(tool_input):
@@ -113,8 +155,50 @@ def _iter_records(path):
         return
 
 
+_PATHISH = re.compile(r"[/\\]|@|\d{4,}")
+
+
+def _safe_label(text):
+    """A short label safe to print, or "" if nothing survives.
+
+    The spawn `description` is free-form text composed next to whatever the
+    user is working on. A review printed `/Users/alice/carelink/.env` and a
+    string containing an SSN straight out of this field, while the function's
+    own docstring claimed it printed no paths. Rather than trust the field,
+    each whitespace-separated token is dropped if it contains a path
+    separator, an "@", or a run of four or more digits.
+    """
+    if not text:
+        return ""
+    kept = [t for t in str(text).split() if not _PATHISH.search(t)]
+    return " ".join(kept)[:46]
+
+
+def _result_outcome(blk):
+    """ok / error / interrupted, for one tool_result block."""
+    if blk.get("is_error"):
+        return "error"
+    content = blk.get("content")
+    if isinstance(content, list):
+        text = " ".join(str(c.get("text", "")) for c in content
+                        if isinstance(c, dict))
+    else:
+        text = str(content or "")
+    low = text.lower()
+    if "interrupted by user" in low or "request was aborted" in low:
+        return "interrupted"
+    if not text.strip():
+        return "empty"
+    return "ok"
+
+
 def read_parent(path, cutoff_ts=None):
     """(compactions, spawns) for one parent transcript.
+
+    Each spawn carries `outcome`: "ok", "error", "interrupted", "empty" or
+    "absent" (no tool_result found at all). A repeat is only evidence of work
+    paid for twice if the EARLIER issue actually produced a result; see the
+    module docstring, failure 2.
 
     compactions: [{"ts", "pre_tokens", "post_tokens", "dropped_tokens",
                    "trigger"}]
@@ -129,6 +213,8 @@ def read_parent(path, cutoff_ts=None):
     # the transcript records it twice (see module docstring).
     seen_tool_ids = {}
     artifacts = 0
+    # tool_use id -> outcome of its tool_result.
+    results = {}
     for d in _iter_records(path):
         if not isinstance(d, dict):
             continue
@@ -149,7 +235,14 @@ def read_parent(path, cutoff_ts=None):
         if not isinstance(content, list):
             continue
         for blk in content:
-            if not isinstance(blk, dict) or blk.get("type") != "tool_use":
+            if not isinstance(blk, dict):
+                continue
+            if blk.get("type") == "tool_result":
+                tid = blk.get("tool_use_id")
+                if tid and tid not in results:
+                    results[tid] = _result_outcome(blk)
+                continue
+            if blk.get("type") != "tool_use":
                 continue
             if blk.get("name") not in SPAWN_TOOLS:
                 continue
@@ -173,9 +266,11 @@ def read_parent(path, cutoff_ts=None):
                 "fingerprint": fp,
                 "tool_id": tool_id,
                 # Short label only. The prompt is never carried.
-                "description": str((blk.get("input") or {}).get("description")
-                                   or "")[:80],
+                "description": _safe_label(
+                    (blk.get("input") or {}).get("description")),
             })
+    for sp in spawns:
+        sp["outcome"] = results.get(sp.get("tool_id"), "absent")
     return compactions, spawns
 
 
@@ -246,22 +341,38 @@ def agent_costs(parent_dir, cutoff_ts=None):
 def find_reruns(compactions, spawns):
     """Repeated spawn fingerprints, split by whether a compaction sits between.
 
-    Returns (across, control):
-      across  — repeats with >=1 compaction strictly between two issues. The
-                re-run candidates.
+    Returns (across, control, retries):
+      across  — repeats with >=1 compaction strictly between two issues, AND
+                an earlier issue that actually succeeded. The re-run candidates.
       control — repeats with NO compaction between. Published alongside so the
                 causal story can be checked rather than assumed: duplicates do
                 happen for other reasons.
+      A repeat with no DATED compaction between it lands in `control` only
+      when every compaction in the transcript is dated. Otherwise it is
+      dropped from both buckets, because it is unknown rather than clean.
+
+      retries — repeats whose earlier issue errored, was interrupted, returned
+                nothing, or has no result at all. Re-issuing an identical
+                prompt is the normal response to a failure, and the second run
+                is then the only run: no work was paid for twice. Reported as a
+                count so the exclusion is visible rather than silent.
 
     Only spawns with a timestamp can be ordered, so undated spawns are counted
     as repeats but can never be classified as "across"; they land in neither
     bucket rather than being guessed into one.
     """
     by_fp = defaultdict(list)
-    for s in spawns:
-        by_fp[s["fingerprint"]].append(s)
+    for sp in spawns:
+        by_fp[sp["fingerprint"]].append(sp)
     comp_ts = sorted(c["ts"] for c in compactions if c["ts"] is not None)
-    across, control = [], []
+    # An undated compaction cannot be placed between two issues. read_parent
+    # deliberately keeps such records, but they must not then be silently
+    # dropped: a repeat straddling one would land in `control`, i.e. be
+    # reported as evidence AGAINST the pattern it is an instance of. When any
+    # compaction is undated, "no dated compaction between" means "unknown",
+    # not "none".
+    undated_compactions = any(c["ts"] is None for c in compactions)
+    across, control, retries = [], [], []
     for fp, items in by_fp.items():
         if len(items) < 2:
             continue
@@ -271,6 +382,10 @@ def find_reruns(compactions, spawns):
             continue
         first, last = dated[0]["ts"], dated[-1]["ts"]
         between = [t for t in comp_ts if first < t < last]
+        # Did anything actually complete before the last re-issue? If not,
+        # this is a retry and nothing was bought twice.
+        earlier_ok = any(i.get("outcome", "absent") == "ok"
+                         for i in dated[:-1])
         rec = {
             "fingerprint": fp,
             "issues": len(dated),
@@ -283,10 +398,20 @@ def find_reruns(compactions, spawns):
             "reissue_ts": next((i["ts"] for i in dated
                                 if between and i["ts"] > between[0]), None),
         }
-        (across if between else control).append(rec)
-    across.sort(key=lambda r: r["first_ts"])
-    control.sort(key=lambda r: r["first_ts"])
-    return across, control
+        rec["earlier_outcomes"] = [i.get("outcome", "absent")
+                                   for i in dated[:-1]]
+        rec["compaction_dates_unknown"] = undated_compactions
+        if not earlier_ok:
+            retries.append(rec)
+        elif between:
+            across.append(rec)
+        elif undated_compactions:
+            pass   # unknown: neither a finding nor reassurance
+        else:
+            control.append(rec)
+    for bucket in (across, control, retries):
+        bucket.sort(key=lambda r: r["first_ts"])
+    return across, control, retries
 
 
 def attribute_cost(rerun, costs):
@@ -298,10 +423,17 @@ def attribute_cost(rerun, costs):
     re-run. Spawn and transcript cannot be linked directly (see module
     docstring), and nearest-after in time is the narrowest defensible choice.
 
+    AND IT REFUSES WHEN THE WINDOW IS AMBIGUOUS. With several subagents under
+    one parent, "earliest after" picked whichever transcript happened to start
+    first -- a review built a cheap re-run with an unrelated expensive agent
+    starting one second later and got $25.00 reported for $0.00046 of work.
+    If more than one transcript starts inside _ATTRIBUTION_WINDOW of the
+    re-issue, no figure is produced. A finding that says "unknown" is worth
+    more than a finding that says the wrong number confidently.
+
     Returns (agent_id, cost_usd_or_None, tokens, method). cost_usd is None when
-    the chosen transcript's model cannot be priced -- unknown, not zero -- and
-    (None, None, 0, "no-transcript") when nothing follows the re-issue, which
-    happens when the transcript has been pruned from disk.
+    the model cannot be priced, when the window is ambiguous, or when no
+    transcript follows the re-issue at all (pruned from disk).
     """
     t = rerun.get("reissue_ts")
     if t is None:
@@ -310,49 +442,67 @@ def attribute_cost(rerun, costs):
                   if a["first_ts"] is not None and a["first_ts"] >= t]
     if not candidates:
         return None, None, 0, "no-transcript"
-    aid, acc = min(candidates, key=lambda p: p[1]["first_ts"])
-    return aid, acc["cost_usd"], acc["tokens"], "nearest-transcript-after-reissue"
+    candidates.sort(key=lambda p: p[1]["first_ts"])
+    aid, acc = candidates[0]
+    rivals = [c for c in candidates[1:]
+              if c[1]["first_ts"] - acc["first_ts"] <= _ATTRIBUTION_WINDOW]
+    if rivals:
+        return (None, None, 0,
+                f"ambiguous-multiple-candidates({1 + len(rivals)})")
+    return (aid, acc["cost_usd"], acc["tokens"],
+            "nearest-transcript-after-reissue")
 
 
 def scan_for_reruns(days=30, base=None):
     """Re-run candidates across every parent transcript on disk.
 
     Returns a list of event dicts, newest first. Never raises on a bad file.
+
+    No event carries a prompt, a source path, or an unfiltered label: a caller
+    that json.dumps() this straight into a report must not thereby leak the
+    user's filesystem. `session_id` is enough to find the transcript again.
     """
     import time
     cutoff_ts = time.time() - (days * 86400)
     root = base or os.path.expanduser("~/.claude/projects/")
     events = []
     control_total = 0
+    retry_total = 0
+    unmeasured_total = 0
     for path in glob.glob(f"{root}/**/*.jsonl", recursive=True):
         if "/subagents/" in path:
             continue
         compactions, spawns = read_parent(path, cutoff_ts)
         if not compactions or len(spawns) < 2:
             continue
-        across, control = find_reruns(compactions, spawns)
+        across, control, retries = find_reruns(compactions, spawns)
         control_total += len(control)
+        retry_total += len(retries)
         if not across:
             continue
         parent_dir = os.path.dirname(path)
         session_id = os.path.basename(path)[:-6]
         costs = agent_costs(os.path.join(parent_dir, session_id), cutoff_ts)
-        if not costs:
-            costs = agent_costs(parent_dir, cutoff_ts)
         for r in across:
             aid, cost, tokens, method = attribute_cost(r, costs)
-            if tokens and tokens < _MIN_RERUN_TOKENS:
+            # A candidate with no measurement is not a waste finding. The old
+            # floor read `if tokens and tokens < MIN`, and 0 is falsy, so a
+            # pruned transcript sailed through with no tokens and no cost and
+            # was written to waste_events anyway.
+            if tokens < _MIN_RERUN_TOKENS:
+                unmeasured_total += 1
                 continue
             dropped = next((c["dropped_tokens"] for c in compactions
                             if c["ts"] == r["compaction_ts"]), None)
             trigger = next((c["trigger"] for c in compactions
                             if c["ts"] == r["compaction_ts"]), None)
+            acc = costs.get(aid) or {}
             events.append({
                 "session_id": session_id,
-                "source_path": path,
                 "fingerprint": r["fingerprint"],
                 "description": r["description"],
                 "issues": r["issues"],
+                "earlier_outcomes": r["earlier_outcomes"],
                 "compactions_between": r["compactions_between"],
                 "compaction_ts": r["compaction_ts"],
                 "reissue_ts": r["reissue_ts"],
@@ -361,17 +511,29 @@ def scan_for_reruns(days=30, base=None):
                 "agent_id": aid,
                 "duplicate_cost_usd": cost,
                 "duplicate_tokens": tokens,
+                # True when the attributed transcript mixes priced and unpriced
+                # models, so the dollar figure covers only part of the tokens
+                # printed beside it. Was computed and then dropped on the floor.
+                "cost_partial": bool(acc.get("cost_partial")),
                 "attribution": method,
                 "control_repeats_without_compaction": len(control),
             })
     events.sort(key=lambda e: e["reissue_ts"] or 0, reverse=True)
     for e in events:
         e["control_repeats_total"] = control_total
+        e["retries_excluded_total"] = retry_total
+        e["unmeasured_candidates_total"] = unmeasured_total
     return events
 
 
 def run_rerun_audit(days=30, base=None):
-    """CLI renderer. Prints nothing user-identifying: no prompts, no paths."""
+    """CLI renderer.
+
+    Prints no prompt, no filesystem path, and no unfiltered label -- the spawn
+    description goes through _safe_label first, because this function's
+    docstring once promised "nothing user-identifying" while printing an
+    absolute path verbatim.
+    """
     print(f"\nburnctl rerun-audit  (last {days} days)")
     print("=" * 64)
     print("Work paid for twice: the same subagent spawn re-issued after an")
@@ -394,18 +556,38 @@ def run_rerun_audit(days=30, base=None):
     for e in events:
         cost = e["duplicate_cost_usd"]
         cost_s = f"${cost:.4f}" if cost is not None else "unknown"
+        if cost is not None and e.get("cost_partial"):
+            cost_s += "+"
         label = e["description"] or e["fingerprint"]
-        print(f"  {label[:46]:<46} {cost_s:>10}")
+        print(f"  {label[:46]:<46} {cost_s:>11}")
         print(f"    issued {e['issues']}x · {e['compactions_between']} compaction(s) "
               f"between · {e['duplicate_tokens']:,} tokens redone")
         if e["dropped_tokens"]:
             print(f"    compaction dropped {e['dropped_tokens']:,} tokens "
                   f"(trigger: {e['compaction_trigger']})")
+        print(f"    cost is an ESTIMATE by {e['attribution']}")
+        if e.get("cost_partial"):
+            print("    '+' = some records' models are unpriced, so the figure "
+                  "covers only part of those tokens")
     print()
-    print(f"  {len(events)} re-run candidate(s), duplicate cost ${total:.4f}"
-          + (f", {unknown} unknown" if unknown else ""))
-    ctrl = events[0].get("control_repeats_total", 0)
+    # Never print a dollar total for a wholly unknown set: that is the
+    # unknown-as-zero mistake this module exists to refuse.
+    if priced:
+        total_s = f"${total:.4f}" + (", " + str(unknown) + " unknown" if unknown else "")
+    else:
+        total_s = "unknown (no candidate could be priced)"
+    print(f"  {len(events)} re-run candidate(s), duplicate cost {total_s}")
+    e0 = events[0]
+    print(f"  Every figure above is an attribution, not a measurement of the")
+    print(f"  spawn itself: a spawn cannot be linked to its transcript.")
+    print(f"  Excluded: {e0.get('retries_excluded_total', 0)} repeat(s) whose "
+          f"earlier run failed or was interrupted (a retry is not a re-run), "
+          f"and {e0.get('unmeasured_candidates_total', 0)} with no measurable "
+          f"transcript.")
+    ctrl = e0.get("control_repeats_total", 0)
     print(f"  Control: {ctrl} identical spawn(s) repeated with NO compaction")
-    print("  between them. Repeats happen for other reasons too; the figure")
-    print("  above is a candidate set, not a proven cause.")
+    print("  between them. NOTE a control of 0 is not reassurance -- in a")
+    print("  session where every repeat straddles a compaction (a /loop or a")
+    print("  scheduled task) it is 0 by construction, which is the case most")
+    print("  likely to be deliberate repetition rather than waste.")
     return events

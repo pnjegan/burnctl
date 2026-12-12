@@ -762,7 +762,12 @@ def detect_all(conn=None):
                 {k: ev[k] for k in (
                     "fingerprint", "issues", "compactions_between",
                     "dropped_tokens", "compaction_trigger", "duplicate_tokens",
-                    "attribution", "control_repeats_total")},
+                    "attribution", "cost_partial", "earlier_outcomes",
+                    # Both the per-session and the corpus-wide control count:
+                    # storing only the global one against a per-session row
+                    # invited reading a corpus figure as this session's.
+                    "control_repeats_without_compaction",
+                    "control_repeats_total", "retries_excluded_total")},
             )
             rerun_count += 1
     except Exception as e:

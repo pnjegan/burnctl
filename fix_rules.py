@@ -71,6 +71,10 @@ WASTE_TEMPLATES = {
     "rerun_after_compaction": {
         "heading": "Don't pay twice for subagent work",
         "lines": [
+            "- NOTE the dollar figure for this pattern is an ESTIMATE. A spawn",
+            "  cannot be linked to its subagent transcript, so the cost is",
+            "  attributed by time, and a repeat may be deliberate rather than",
+            "  wasted. Treat it as a candidate to investigate, not a bill.",
             "- Before spawning a subagent, check whether an earlier subagent",
             "  in this session already answered the same question. If the",
             "  context was compacted, the answer may be gone from view but",
