@@ -122,8 +122,17 @@ def compute_cost(model, input_tokens, output_tokens, cache_read, cache_create,
        corpus uses 1-hour writes heavily, so those rows were UNDER-charged
        even where the input/output rates happened to agree.
 
-    The fallback is deliberate rather than a zero: an unpriced model must keep
-    producing a number, or it silently disappears from every cost report.
+    A model pricing.py cannot name yields (None, 'unpriced'), NOT a number.
+    This reverses a deliberate earlier choice, so the reasoning is recorded:
+    the old rule was "an unpriced model must never cost 0", which is right, but
+    it offered only two options -- 0 or a guess -- and took the guess. The guess
+    was always a Sonnet guess, because normalize_model() answers "claude-sonnet"
+    for everything that is not opus or haiku, an empty model string included. So
+    a model burnctl could not name was billed at Claude-3-era Sonnet rates and
+    stored with cost_source NULL, which on 79.3% of historical rows means
+    "legitimately legacy-priced" -- the invention was indistinguishable from the
+    real thing. None is the third option: not 0, not a guess, and SQL NULL once
+    stored. Callers must not coerce it; analyzer counts these rows instead.
     """
     if pricing_table is None:
         # The rate table did not ship. Fall back, and say so, so the row is
@@ -151,13 +160,11 @@ def compute_cost(model, input_tokens, output_tokens, cache_read, cache_create,
         if exact is not None:
             return round(exact, 8), "transcript-exact"
 
-    rates = MODEL_PRICING.get(model, MODEL_PRICING["claude-sonnet"])
-    cost = 0.0
-    cost += (input_tokens / 1_000_000) * rates["input"]
-    cost += (output_tokens / 1_000_000) * rates["output"]
-    cost += (cache_read / 1_000_000) * rates["cache_read"]
-    cost += (cache_create / 1_000_000) * rates["cache_write"]
-    return round(cost, 8), None
+    # Either there was no raw model string, or pricing.py does not carry it.
+    # Both mean the same thing: there is no identity here to price. The family
+    # table cannot help -- its key came from normalize_model(), which has
+    # already collapsed the unknown onto "claude-sonnet".
+    return None, "unpriced"
 
 
 def parse_timestamp(ts_str):

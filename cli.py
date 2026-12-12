@@ -1103,6 +1103,27 @@ def cmd_show_other():
     print()
 
 
+def _fmt_cost_30d(p):
+    """The 9-character cost cell for one project row.
+
+    A project whose requests could not be priced must not read "$0.00". That is
+    the same "unknown counted as zero" the scanner stopped doing, reappearing at
+    the presentation layer, and it is worse here because it is what a human
+    actually reads. Three cases:
+
+      no unpriced rows      -> "$   1.23"
+      some, plus real cost  -> "$  1.23?"  partial total, '?' says so
+      all unpriced          -> "  unknown"
+    """
+    unpriced = p.get("unpriced_rows", 0)
+    cost = p["cost_usd_30d"]
+    if unpriced and not cost:
+        return f"{'unknown':>9}"
+    if unpriced:
+        return f"${cost:>7.2f}?"
+    return f"${cost:>8.2f}"
+
+
 def cmd_stats():
     """`burnctl stats` — per-project table for the last 30 days. A READ.
 
@@ -1133,13 +1154,25 @@ def cmd_stats():
             model_short = p["dominant_model"].replace("claude-", "")
             print(
                 f"  {p['name']:<15} {p['total_tokens']:>12,} "
-                f"${p['cost_usd_30d']:>8.2f} {p['cache_hit_rate']:>7.1f}% "
+                f"{_fmt_cost_30d(p)} {p['cache_hit_rate']:>7.1f}% "
                 f"{model_short:<14} {p['session_count']:>8}"
             )
 
         print(f"  {'-' * 73}")
         print(f"  {'TOTAL':<15} {'':>12} ${am['total_cost_30d']:>8.2f} {am['cache_hit_rate']:>7.1f}%")
         print(f"  Sessions today: {am['sessions_today']}  |  Cache ROI: ${am['cache_roi_usd']:.2f}")
+        # A total that silently omits rows is not an honest total. These are
+        # requests whose model is not in pricing.py, so no figure exists for
+        # them -- they are NOT zero, and they are not folded into the dollars
+        # above. Their tokens ARE counted in the Tokens column.
+        unpriced = am.get("unpriced_rows_30d", 0)
+        if unpriced:
+            affected = sorted(p["name"] for p in projs if p.get("unpriced_rows"))
+            print(f"  Cost unknown: {unpriced} request(s) could not be priced "
+                  f"(model not in pricing.py) — excluded from the total above, "
+                  f"not counted as $0")
+            if affected:
+                print(f"                affected: {', '.join(affected)}")
         print()
 
     # Efficiency score (across all accounts)

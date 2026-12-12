@@ -68,12 +68,26 @@ class TestCacheTtlSplit(unittest.TestCase):
         self.assertAlmostEqual(hour / five, 1.6, places=4)
 
     def test_legacy_path_cannot_tell_them_apart(self):
-        """Proof the old behaviour was TTL-blind, so the fix is not cosmetic."""
-        a = scanner.compute_cost("claude-sonnet", 0, 0, 0, M)[0]
-        b = scanner.compute_cost("claude-sonnet", 0, 0, 0, M)[0]
-        self.assertEqual(a, b)
-        self.assertAlmostEqual(
-            a, MODEL_PRICING["claude-sonnet"]["cache_write"], places=6)
+        """Proof the old behaviour was TTL-blind, so the fix is not cosmetic.
+
+        Asserted against the legacy table itself rather than by calling
+        compute_cost() without a model_raw. That call used to exercise the
+        family path; it now returns an explicit unknown, so routing this proof
+        through it would test the new behaviour while claiming to describe the
+        old. The table is the thing that was TTL-blind, and it is still here to
+        be measured.
+        """
+        legacy = MODEL_PRICING["claude-sonnet"]
+        self.assertEqual(
+            sorted(k for k in legacy if "cache" in k), ["cache_read", "cache_write"],
+            "one cache_write rate and no TTL dimension is the whole defect")
+        self.assertTrue(pricing.LEGACY_CACHE_WRITE_IS_TTL_BLIND)
+        # A 1h write really costs 1.6x a 5m one, which the single rate cannot say.
+        five = pricing.cache_write_rate("claude-sonnet-4-6", "5m")
+        hour = pricing.cache_write_rate("claude-sonnet-4-6", "1h")
+        self.assertAlmostEqual(hour / five, 1.6, places=4)
+        self.assertAlmostEqual(legacy["cache_write"], five, places=6,
+                               msg="so every 1h write was billed at the 5m rate")
 
     def test_absent_split_is_treated_as_five_minute(self):
         """Older JSONL lines have no cache_creation object."""
@@ -85,25 +99,52 @@ class TestCacheTtlSplit(unittest.TestCase):
         self.assertAlmostEqual(explicit, absent, places=9)
 
 
-class TestFallbackIsNeverZero(unittest.TestCase):
-    def test_unpriceable_model_falls_back_and_says_so(self):
+class TestUnpriceableIsUnknownNotZero(unittest.TestCase):
+    """Formerly TestFallbackIsNeverZero. The guarantee it existed to give --
+    an unpriced model must never cost 0 -- is kept and still asserted here.
+
+    What changed is the other half. The class previously concluded that because
+    0 is wrong, compute_cost must return a NUMBER, and the number was always a
+    Sonnet number: normalize_model() answers "claude-sonnet" for anything that
+    is not opus or haiku, so a model burnctl could not name was billed at
+    Claude-3-era Sonnet rates with cost_source NULL -- indistinguishable from a
+    legitimately legacy-priced row. None is the third option the class did not
+    consider: not 0, not a guess, SQL NULL once stored.
+
+    Full contract and the analyzer's side of it:
+    tests/test_unpriced_is_unknown_not_sonnet.py.
+    """
+
+    def test_unpriceable_model_is_unknown_and_says_so(self):
         cost, source = scanner.compute_cost(
             "claude-sonnet", M, 0, 0, 0, model_raw="gpt-5.6-sol")
-        self.assertIsNone(source, "must not claim transcript accuracy")
-        self.assertGreater(cost, 0, "an unpriced model must never cost 0")
+        self.assertIsNone(cost, "must not invent a figure")
+        self.assertEqual(source, "unpriced", "and must name why")
+        self.assertNotEqual(cost, 0, "the original guarantee, still held")
 
-    def test_no_model_raw_uses_legacy_table(self):
+    def test_no_model_raw_is_unpriceable(self):
+        """No model string is no identity. The family key argument cannot
+        rescue it -- normalize_model() produced that key from the same absent
+        string."""
         cost, source = scanner.compute_cost("claude-opus", M, 0, 0, 0)
-        self.assertIsNone(source)
-        self.assertAlmostEqual(cost, 15.00, places=6)
+        self.assertIsNone(cost)
+        self.assertEqual(source, "unpriced")
 
-    def test_cost_is_always_a_number(self):
+    def test_cost_is_a_number_or_an_explicit_unknown_never_zero(self):
         for raw in (None, "", "<synthetic>", "claude-nonesuch-9"):
             with self.subTest(model_raw=raw):
-                cost, _ = scanner.compute_cost(
+                cost, source = scanner.compute_cost(
+                    "claude-sonnet", 1000, 1000, 1000, 1000, model_raw=raw)
+                self.assertIsNone(cost)
+                self.assertEqual(source, "unpriced")
+                self.assertNotEqual(cost, 0)
+        for raw in ("claude-opus-5", "claude-haiku-5-5", "claude-fable-5"):
+            with self.subTest(model_raw=raw):
+                cost, source = scanner.compute_cost(
                     "claude-sonnet", 1000, 1000, 1000, 1000, model_raw=raw)
                 self.assertIsInstance(cost, float)
                 self.assertGreater(cost, 0)
+                self.assertEqual(source, "transcript-exact")
 
 
 class TestMissingRateTableIsNamedNotSilent(unittest.TestCase):

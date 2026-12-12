@@ -38,13 +38,27 @@ def _fetch_rows(conn, account=None, since=None):
 
 # ── Per-account metrics ──
 
+def _priced(rows):
+    """(rows we can price, count of rows we cannot).
+
+    cost_usd IS NULL means scanner.compute_cost() could not name the model, so
+    no figure exists. Summing these as 0 would quietly shrink every total, and
+    Python's sum() raises TypeError on None rather than doing it by accident --
+    which is how this was found. Token counts on these rows are MEASURED and
+    stay in every token total; only the money is unknown.
+    """
+    priced = [r for r in rows if r["cost_usd"] is not None]
+    return priced, len(rows) - len(priced)
+
+
 def account_metrics(conn, account="all"):
     ACCOUNTS = get_accounts_config(conn)
     rows_30d = _fetch_rows(conn, account, _days_ago(30))
     rows_7d = _fetch_rows(conn, account, _days_ago(7))
     rows_today = _fetch_rows(conn, account, _today_midnight())
 
-    total_cost_30d = sum(r["cost_usd"] for r in rows_30d)
+    priced_30d, unpriced_30d = _priced(rows_30d)
+    total_cost_30d = sum(r["cost_usd"] for r in priced_30d)
     sessions_today = len(set(r["session_id"] for r in rows_today))
 
     session_tokens_7d = {}
@@ -63,8 +77,10 @@ def account_metrics(conn, account="all"):
     cache_denominator = total_cache_read + total_input
     cache_hit_rate = (total_cache_read / cache_denominator * 100) if cache_denominator > 0 else 0
 
+    # Priced rows only: a cache ROI for a model we cannot name would be the
+    # same Sonnet invention, one indirection further away.
     cache_roi_usd = 0.0
-    for r in rows_30d:
+    for r in priced_30d:
         pricing = MODEL_PRICING.get(r["model"], MODEL_PRICING["claude-sonnet"])
         saved = r["cache_read_tokens"] * (pricing["input"] - pricing["cache_read"]) / 1_000_000
         cache_roi_usd += saved
@@ -109,6 +125,9 @@ def account_metrics(conn, account="all"):
 
     return {
         "total_cost_30d": round(total_cost_30d, 2),
+        # How many rows the total above could NOT include. A caller printing
+        # the total is expected to print this when it is non-zero.
+        "unpriced_rows_30d": unpriced_30d,
         "sessions_today": sessions_today,
         "avg_tokens_per_session": int(avg_tokens_per_session),
         "cache_hit_rate": round(cache_hit_rate, 1),
@@ -216,7 +235,7 @@ def project_metrics(conn, account="all"):
         return []
 
     total_tokens_all = sum(r["input_tokens"] + r["output_tokens"] for r in rows_30d)
-    total_cost_all = sum(r["cost_usd"] for r in rows_30d)
+    total_cost_all = sum(r["cost_usd"] for r in _priced(rows_30d)[0])
 
     projects = {}
     for r in rows_30d:
@@ -224,12 +243,17 @@ def project_metrics(conn, account="all"):
         if p not in projects:
             projects[p] = {
                 "name": p, "account": r["account"], "tokens": 0, "cost": 0.0,
+                "unpriced": 0,
                 "cache_read": 0, "cache_create": 0, "input_tokens": 0, "models": {}, "sessions": set(),
                 "output_tokens_list": [], "timestamps": [], "cache_roi": 0.0,
             }
         d = projects[p]
         d["tokens"] += r["input_tokens"] + r["output_tokens"]
-        d["cost"] += r["cost_usd"]
+        # Tokens above are measured and always count. Cost may not exist.
+        if r["cost_usd"] is None:
+            d["unpriced"] += 1
+        else:
+            d["cost"] += r["cost_usd"]
         d["cache_read"] += r["cache_read_tokens"]
         d["cache_create"] += r["cache_creation_tokens"]
         d["input_tokens"] += r["input_tokens"]
@@ -237,16 +261,18 @@ def project_metrics(conn, account="all"):
         d["sessions"].add(r["session_id"])
         d["output_tokens_list"].append(r["output_tokens"])
         d["timestamps"].append(r["timestamp"])
-        pricing = MODEL_PRICING.get(r["model"], MODEL_PRICING["claude-sonnet"])
-        d["cache_roi"] += r["cache_read_tokens"] * (pricing["input"] - pricing["cache_read"]) / 1_000_000
+        if r["cost_usd"] is not None:
+            pricing = MODEL_PRICING.get(r["model"], MODEL_PRICING["claude-sonnet"])
+            d["cache_roi"] += r["cache_read_tokens"] * (pricing["input"] - pricing["cache_read"]) / 1_000_000
 
     this_week_cost = defaultdict(float)
     for r in rows_7d:
-        this_week_cost[r["project"]] += r["cost_usd"]
+        if r["cost_usd"] is not None:
+            this_week_cost[r["project"]] += r["cost_usd"]
 
     last_week_cost = defaultdict(float)
     for r in rows_prev_7d:
-        if r["timestamp"] < _days_ago(7):
+        if r["timestamp"] < _days_ago(7) and r["cost_usd"] is not None:
             last_week_cost[r["project"]] += r["cost_usd"]
 
     result = []
@@ -289,6 +315,7 @@ def project_metrics(conn, account="all"):
             "token_share_pct": round(token_share, 1),
             "cost_share_pct": round(cost_share, 1),
             "cost_usd_30d": round(d["cost"], 2),
+            "unpriced_rows": d["unpriced"],
             "dominant_model": dominant_model,
             "cache_hit_rate": round(cache_hit, 1),
             "avg_cost_per_session": round(avg_cost, 4),
