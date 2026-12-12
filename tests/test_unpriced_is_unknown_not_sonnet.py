@@ -254,13 +254,38 @@ class StatsCellNeverReadsZeroForUnknown(unittest.TestCase):
         self.assertNotIn("unknown", cell)
 
     def test_every_cell_is_the_same_width_so_the_table_still_aligns(self):
-        widths = {
-            len(self.fmt({"cost_usd_30d": 0, "unpriced_rows": 1})),
-            len(self.fmt({"cost_usd_30d": 0.40, "unpriced_rows": 1})),
-            len(self.fmt({"cost_usd_30d": 1.00, "unpriced_rows": 0})),
-            len(self.fmt({"cost_usd_30d": 1234.56, "unpriced_rows": 0})),
-        }
-        self.assertEqual(len(widths), 1, f"ragged cost column: widths {widths}")
+        """Pinned at magnitudes large enough to actually expose raggedness.
+
+        This assertion has now been wrong twice in the same way, because both
+        times it pinned a value too small to break: "$%8.2f" vs "$%7.2f?" match
+        below $10,000, and padding to a constant 10 matches below $100,000. So
+        the values here deliberately cross both thresholds, and the formatter
+        takes an explicit shared width computed from the data instead of a
+        constant.
+        """
+        import cli
+        rows = [
+            {"cost_usd_30d": 0, "unpriced_rows": 1},         # unknown
+            {"cost_usd_30d": 0.40, "unpriced_rows": 1},      # partial
+            {"cost_usd_30d": 1.00, "unpriced_rows": 0},
+            {"cost_usd_30d": 1234.56, "unpriced_rows": 0},
+            {"cost_usd_30d": 123456.78, "unpriced_rows": 1},  # 11 chars unpadded
+            {"cost_usd_30d": 999999999.99, "unpriced_rows": 1},
+        ]
+        width = cli._cost_cell_width([self.fmt(r) for r in rows])
+        widths = {len(self.fmt(r, width)) for r in rows}
+        self.assertEqual(len(widths), 1,
+                         f"ragged cost column: widths {widths}")
+        self.assertGreaterEqual(width, 10, "never narrower than the header")
+
+    def test_the_total_row_uses_the_same_formatter_as_the_projects(self):
+        """An all-unpriced account printed a project cell reading "unknown" and
+        a TOTAL one line below reading "$0.00" -- the same unknown-as-zero
+        defect in the row a reader is most likely to take away. The TOTAL built
+        its cell inline; it now goes through _fmt_cost_30d."""
+        total_all_unpriced = {"cost_usd_30d": 0.0, "unpriced_rows": 3}
+        self.assertIn("unknown", self.fmt(total_all_unpriced))
+        self.assertNotIn("0.00", self.fmt(total_all_unpriced))
 
 
 class CostReadersSurviveAnUnpricedRow(_UnpricedDbFixture):

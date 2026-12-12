@@ -458,10 +458,11 @@ def compute_daily_snapshots(conn, account="all", now=None):
         key = (date_str, r["account"], r["project"])
         b = buckets[key]
         b["tokens"] += r["input_tokens"] + r["output_tokens"]
+        # No unpriced counter here: daily_snapshots has no column for one, so
+        # counting it would be write-only state that reads like a disclosure
+        # which is not actually persisted. See TECH_DEBT TD-58.
         if r["cost_usd"] is not None:
             b["cost"] += r["cost_usd"]
-        else:
-            b["unpriced"] = b.get("unpriced", 0) + 1
         b["cache_read"] += r["cache_read_tokens"]
         b["cache_create"] += r["cache_creation_tokens"]
         b["sessions"].add(r["session_id"])

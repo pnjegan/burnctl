@@ -1103,16 +1103,23 @@ def cmd_show_other():
     print()
 
 
-# Width of the cost column, matching the "Cost 30d" header. Cells are padded
-# to it rather than built from a fixed float width: "$%8.2f" and "$%7.2f?" are
-# both 9 characters only until the number reaches $10,000, at which point the
-# column goes ragged. The test pinned $1,234.56 -- the largest value that could
-# not expose it.
+# Minimum width of the cost column, matching the "Cost 30d" header. It is a
+# floor, not a cap: the real width is measured from the values actually being
+# printed (see _cost_cell_width), because any fixed width eventually goes
+# ragged. Two earlier attempts at this were both wrong, in the same way --
+# "$%8.2f" and "$%7.2f?" differ in pad digits, so they match only below
+# $10,000; padding to a constant 10 only moves the break to $100,000. Each time
+# the test pinned a value too small to show it.
 _COST_CELL_W = 10
 
 
-def _fmt_cost_30d(p):
-    """The cost cell for one project row, padded to _COST_CELL_W.
+def _cost_cell_width(cells):
+    """The width every cost cell shares: the widest one, or the header."""
+    return max([_COST_CELL_W] + [len(c) for c in cells])
+
+
+def _fmt_cost_30d(p, width=_COST_CELL_W):
+    """The cost cell for one project row, right-aligned in `width`.
 
     A project whose requests could not be priced must not read "$0.00". That is
     the same "unknown counted as zero" the scanner stopped doing, reappearing at
@@ -1122,6 +1129,11 @@ def _fmt_cost_30d(p):
       no unpriced rows      -> "$    1.23"
       some, plus real cost  -> "$   1.23?"  partial total, '?' says so
       all unpriced          -> "  unknown"
+
+    The TOTAL row goes through this function too. It used to build its own cell
+    inline, which is why an all-unpriced account printed a project cell reading
+    "unknown" and, one line below it, a TOTAL reading "$0.00" -- the same
+    unknown-as-zero defect, in the row a reader is most likely to take away.
     """
     unpriced = p.get("unpriced_rows", 0)
     cost = p["cost_usd_30d"]
@@ -1131,7 +1143,7 @@ def _fmt_cost_30d(p):
         cell = f"${cost:.2f}?"
     else:
         cell = f"${cost:.2f}"
-    return cell.rjust(_COST_CELL_W)
+    return cell.rjust(width)
 
 
 def cmd_stats():
@@ -1163,22 +1175,31 @@ def cmd_stats():
         partial = " (partial)" if unpriced_n else ""
 
         print(f"  {label} ({plan} ${cost}/mo) — ROI: {roi}x{partial}")
-        print(f"  {'Project':<15} {'Tokens':>12} {'Cost 30d':>10} {'Cache%':>8} {'Model':<14} {'Sessions':>8}")
+        # One width for the header, every row and the TOTAL, measured from the
+        # values about to be printed.
+        total_as_row = {"cost_usd_30d": am["total_cost_30d"],
+                        "unpriced_rows": unpriced_n}
+        cost_w = _cost_cell_width(
+            [_fmt_cost_30d(p) for p in projs] + [_fmt_cost_30d(total_as_row)])
+
+        print(f"  {'Project':<15} {'Tokens':>12} {'Cost 30d':>{cost_w}} {'Cache%':>8} {'Model':<14} {'Sessions':>8}")
         print(f"  {'-' * 73}")
 
         for p in projs:
             model_short = p["dominant_model"].replace("claude-", "")
             print(
                 f"  {p['name']:<15} {p['total_tokens']:>12,} "
-                f"{_fmt_cost_30d(p)} {p['cache_hit_rate']:>7.1f}% "
+                f"{_fmt_cost_30d(p, cost_w)} {p['cache_hit_rate']:>7.1f}% "
                 f"{model_short:<14} {p['session_count']:>8}"
             )
 
         print(f"  {'-' * 73}")
-        total_cell = (f"${am['total_cost_30d']:.2f}?" if unpriced_n
-                      else f"${am['total_cost_30d']:.2f}").rjust(_COST_CELL_W)
-        print(f"  {'TOTAL':<15} {'':>12} {total_cell} {am['cache_hit_rate']:>7.1f}%")
-        print(f"  Sessions today: {am['sessions_today']}  |  Cache ROI: ${am['cache_roi_usd']:.2f}")
+        print(f"  {'TOTAL':<15} {'':>12} "
+              f"{_fmt_cost_30d(total_as_row, cost_w)} {am['cache_hit_rate']:>7.1f}%")
+        # Cache ROI is computed from priced rows only, so it carries the same
+        # marker as the dollars above it.
+        print(f"  Sessions today: {am['sessions_today']}  |  "
+              f"Cache ROI: ${am['cache_roi_usd']:.2f}{partial}")
         # A total that silently omits rows is not an honest total. These are
         # requests whose model is not in pricing.py, so no figure exists for
         # them -- they are NOT zero, and they are not folded into the dollars

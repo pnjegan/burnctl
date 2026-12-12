@@ -129,7 +129,15 @@ def _family_from_raw(model_raw):
     """
     if not model_raw:
         return None
-    m = str(model_raw).lower()
+    m = str(model_raw).strip().lower()
+    # "gpt-sonnet-9" and "llama-haiku-70b" are not Claude models, and charging
+    # them a Claude family rate is the same invention by a longer route. A bare
+    # family word is accepted because that is how these models are spoken about
+    # and it still names a family unambiguously.
+    if "claude" not in m and m not in ("opus", "sonnet", "haiku"):
+        return None
+    # Precedence deliberately matches normalize_model's, so the family used for
+    # the rate can never disagree with the family stored in the `model` column.
     if "opus" in m:
         return "claude-opus"
     if "haiku" in m:

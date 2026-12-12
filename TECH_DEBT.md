@@ -1361,3 +1361,66 @@ TD-57  gpt-5.6-sol long-context pricing tier not implemented in compute_codex_co
     Codex session. Not yet hit in practice (only session ingested so far
     was ~12.8K input tokens), but will silently misprice the first large
     session once one occurs.
+
+TD-58  daily_snapshots cannot carry "cost unknown", so brief reports an all-unpriced project as $0.00   bug/cost-honesty   db.py scanner.py analyzer.py brief.py   open   P2
+  - `burnctl stats` now distinguishes unknown from zero (cells read
+    "unknown", totals carry "?", and a count is printed). `burnctl brief`
+    cannot: it reads daily_snapshots.total_cost_usd, and that table has
+    columns for date/account/project/total_tokens/total_cost_usd/
+    cache_hit_rate/session_count -- nowhere to record that N of the day's
+    rows had no price. Verified end-to-end: a scan of 5 rows (1 priced,
+    4 unpriceable) writes total_cost_usd with no trace of the 4.
+  - Both writers are affected identically: scanner.py:1049 uses
+    SUM(COALESCE(cost_usd,0)) and analyzer.compute_daily_snapshots skips
+    NULLs, which is numerically the same thing. An earlier attempt counted
+    unpriced rows in the analyzer path, but there was no column to put it
+    in, so the counter was write-only and read like a disclosure that did
+    not exist -- removed rather than left misleading.
+  - Fix needs a schema addition (`unpriced_rows INTEGER DEFAULT 0`) plus
+    both writers and the brief/trend_metrics/daily_report readers. Not
+    done here because it is a migration, not a presentation change.
+
+TD-59  Bedrock/Vertex/odd-cased model ids take the family rate and are billed ~3x   bug/cost-accuracy   pricing.py   open   P2
+  - `pricing.normalise_model` strips only a `[1m]` suffix and a trailing
+    `-YYYYMMDD`, so it never matches a provider-prefixed id. Measured
+    end-to-end on identical token counts:
+      claude-opus-5                    -> $1.00  transcript-exact
+      us.anthropic.claude-opus-5-v1:0  -> $3.00  family-approx
+    The legacy opus family rate ($15/$75) is 3x the real opus-5 rate
+    ($5/$25), a drift `pricing.legacy_drift()` itself documents. Haiku goes
+    the other way: claude-haiku-3-5 -> $0.25 against a real $0.80.
+    Also affected: `claude-opus-5@20261101`, `CLAUDE-OPUS-5`, and ids with
+    surrounding whitespace.
+  - This is pre-existing (v4.6.0 produced the same figures with
+    cost_source NULL) and family-approx did not introduce it -- but it is
+    the case most likely to be mistaken for fixed, because such a row now
+    carries a cost_source that says "approx" in a column nothing displays.
+  - Real fix: normalise provider prefixes, case and whitespace in
+    `normalise_model` so these reach the exact table. Then family-approx
+    stops being reached for them at all.
+
+TD-60  cost_source is stored but never displayed, so an approximation reads like an exact figure   bug/cost-honesty   cli.py server.py   open   P3
+  - `family-approx` vs `transcript-exact` is recorded per row and shown
+    nowhere. `grep -rn "family-approx" --include=*.py` outside tests hits
+    only db.py comments and scanner.py. The `(partial)` marker in `stats`
+    keys on unpriced_rows, not on cost_source, so a 3x-approximated opus
+    dollar (TD-59) is presented identically to a measured one.
+
+TD-61  SQL cost aggregates across ~13 modules report short totals with no disclosure   bug/cost-honesty   many   open   P2
+  - SQLite SUM skips NULLs, so every `SUM(cost_usd)` and
+    `COALESCE(SUM(cost_usd),0)` silently excludes unpriced rows and prints
+    a confident number. Only `burnctl stats` discloses the omission.
+  - Modules carrying such aggregates or `or 0` coercions: analyzer
+    (daily_budget_metrics and four other sites), waste_patterns (8),
+    subagent_audit (5), burn_rate (3), server (5), db (2),
+    variance_profiler (2), why_limit (2), cli (2), insights, fix_tracker,
+    loop_driver, compact_audit, browser_sessions, daily_report,
+    work_timeline, tools/hooks/check_invariants.
+  - Observed effects: `block`/`statusline` print unmarked dollars;
+    `daily` prints "API EQUIV TODAY $0.00" on an all-unpriced account;
+    `work-timeline` prints "$0.00" per unpriced session;
+    `variance_profiler` labels "5 sessions" while averaging over 3;
+    waste dollars for unpriced sessions are zeroed.
+  - Two earlier commits each understated this list. It is written out in
+    full here so the next change starts from the real blast radius rather
+    than from another partial recollection.
