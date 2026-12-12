@@ -350,9 +350,21 @@ def init_db():
         #   model_exact     — the full model ID recovered from the transcript
         #                     (`model` still holds the family key, because
         #                     every downstream query groups on it).
-        #   cost_source     — how cost_usd was derived: 'transcript-exact',
-        #                     'transcript-fingerprint', or NULL for a row
-        #                     still carrying the legacy family-rate estimate.
+        #   cost_source     — how cost_usd was derived:
+        #                     'transcript-exact'  exact model id in pricing.py
+        #                     'transcript-fingerprint'
+        #                     'family-approx'     the model string named a
+        #                       family but no exact id; legacy family rate,
+        #                       labelled so it is not read as exact
+        #                     'unpriced'          cost_usd IS NULL: the string
+        #                       named no family, so no figure exists. NULL is
+        #                       the point -- an unknown cost is not zero.
+        #                     'legacy-pricing-module-missing'
+        #                     NULL                a row predating this column,
+        #                       carrying the legacy family-rate estimate
+        #                     NOTE: NULL cost_source and NULL cost_usd mean
+        #                     different things. The first is an old row with a
+        #                     number; the second is a row with no number.
         # See pricing.py for the rate table and its provenance.
         ("cost_usd_legacy", "REAL"),
         ("model_exact", "TEXT"),

@@ -79,6 +79,50 @@ class UnpriceableIsUnknown(unittest.TestCase):
                     "the reason must be named: a NULL cost_source already means "
                     "'legacy family table' on 79.3% of historical rows")
 
+    def test_a_real_model_outside_the_exact_table_keeps_its_money(self):
+        """The correction to the first version of this fix.
+
+        claude-sonnet-4-5, claude-opus-4-1 and claude-3-5-sonnet-* are real,
+        shipping models that simply are not among pricing.py's 13 exact ids.
+        The first fix returned None for them, and their real money left every
+        total -- worse than the bug it replaced, because pricing.legacy_drift()
+        records that the legacy sonnet rate is "exactly right on
+        input/output/cache_read". A family NAMED in the string is evidence; the
+        family table is a labelled approximation of it.
+        """
+        for raw, expected in (("claude-sonnet-4-5", 3.00),
+                              ("claude-opus-4-1", 15.00),
+                              ("claude-3-5-sonnet-20241022", 3.00),
+                              ("claude-haiku-3-5", 0.25)):
+            with self.subTest(model_raw=raw):
+                cost, source = scanner.compute_cost(
+                    "claude-sonnet", M, 0, 0, 0, model_raw=raw)
+                self.assertEqual(source, "family-approx",
+                                 "an approximation must not pass as exact")
+                self.assertAlmostEqual(cost, expected, places=6)
+
+    def test_the_family_must_be_named_in_the_string_not_defaulted(self):
+        """The line between approximation and invention. normalize_model()
+        answers "claude-sonnet" for all four of these; _family_from_raw must
+        not."""
+        for raw in ("gpt-5.6-sol", "<synthetic>", "", None, "mystery-model-7"):
+            with self.subTest(model_raw=raw):
+                self.assertIsNone(scanner._family_from_raw(raw))
+        for raw, fam in (("claude-sonnet-4-5", "claude-sonnet"),
+                         ("CLAUDE-OPUS-4-1", "claude-opus"),
+                         ("us.anthropic.claude-haiku-3-5-v1:0", "claude-haiku")):
+            with self.subTest(model_raw=raw):
+                self.assertEqual(scanner._family_from_raw(raw), fam)
+
+    def test_fable_is_never_approximated_from_a_family(self):
+        """Fable's family key is "claude-sonnet" ($3) and its real rate is $10.
+        An unknown fable snapshot must be unpriced, not billed at a third."""
+        self.assertIsNone(scanner._family_from_raw("claude-fable-9-20270101"))
+        cost, source = scanner.compute_cost(
+            "claude-sonnet", M, 0, 0, 0, model_raw="claude-fable-9-20270101")
+        self.assertIsNone(cost)
+        self.assertEqual(source, "unpriced")
+
     def test_it_is_specifically_not_the_sonnet_number(self):
         """Pinned against the figure the old fallback really produced."""
         sonnet = MODEL_PRICING["claude-sonnet"]["input"]  # 3.00, Claude-3 era
@@ -93,8 +137,11 @@ class UnpriceableIsUnknown(unittest.TestCase):
         cost, _ = scanner.compute_cost(
             "claude-sonnet", M, M, M, M, model_raw="gpt-5.6-sol")
         self.assertIsNone(cost)
-        self.assertNotEqual(cost, 0)
-        self.assertNotEqual(cost, 0.0)
+        # The guarantee is not "None != 0" -- that is trivially true and proves
+        # nothing. It is that a CONSUMER cannot turn it into 0. Asserted for
+        # real in AnalyzerKeepsTotalsHonest and CostReadersSurviveAnUnpricedRow
+        # below, which is where `or 0` would have hidden.
+        self.assertNotIsInstance(cost, float)
 
     def test_priced_models_are_untouched(self):
         cost, source = scanner.compute_cost(
@@ -113,8 +160,8 @@ class UnpriceableIsUnknown(unittest.TestCase):
         self.assertAlmostEqual(cost, 10.00, places=6)
 
 
-class AnalyzerKeepsTotalsHonest(unittest.TestCase):
-    """A NULL cost must not crash, must not become 0, and must be reported."""
+class _UnpricedDbFixture(unittest.TestCase):
+    """Temp DB: two priced rows at $1.00 and one unpriceable row."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="burnctl-unpriced-")
@@ -148,8 +195,15 @@ class AnalyzerKeepsTotalsHonest(unittest.TestCase):
         db.DB_PATH = self._orig
         __import__("shutil").rmtree(self.tmp, ignore_errors=True)
 
+
+class AnalyzerKeepsTotalsHonest(_UnpricedDbFixture):
+    """A NULL cost must not crash, must not become 0, and must be reported."""
+
     def test_account_metrics_does_not_crash_on_a_null_cost(self):
         am = analyzer.account_metrics(self.conn, "personal_max")
+        # float() in account_metrics, not luck: sum([]) is int 0, so on an
+        # all-unpriced account this assertion used to hold only because the
+        # fixture happened to contain priced rows.
         self.assertIsInstance(am["total_cost_30d"], float)
 
     def test_total_excludes_the_unpriced_row_rather_than_adding_zero(self):
@@ -207,6 +261,88 @@ class StatsCellNeverReadsZeroForUnknown(unittest.TestCase):
             len(self.fmt({"cost_usd_30d": 1234.56, "unpriced_rows": 0})),
         }
         self.assertEqual(len(widths), 1, f"ragged cost column: widths {widths}")
+
+
+class CostReadersSurviveAnUnpricedRow(_UnpricedDbFixture):
+    """Every analyzer entry point, against a DB holding one NULL-cost row.
+
+    This test exists because of a specific failure. The commit that introduced
+    NULL costs claimed to have found the blast radius and fixed "four sites".
+    It had missed two -- analyzer.py's model_rightsizing and
+    compute_daily_snapshots -- and `burnctl brief` and `burnctl insights` both
+    died with `TypeError: unsupported operand type(s) for +=: 'float' and
+    'NoneType'` in front of the user. The hand-written list of call sites was
+    the thing that was wrong, so the guard must not be another hand-written
+    list: it enumerates the module and calls everything.
+
+    A NULL cost is now a permanent possibility in this schema, so "does not
+    crash on one" is a property of the whole read surface, not of the sites
+    someone remembered.
+    """
+
+    # Writers and disk-walkers: excluded because they would mutate state or
+    # read ~/.claude, not because they are exempt from the property.
+    _SKIP = {
+        "record_window_burn",       # writes
+        "iter_jsonl_sessions",      # walks ~/.claude
+        "audit_project",            # walks ~/.claude
+        "classify_subagent_work",   # not conn-shaped
+        "classify_waste_session",   # not conn-shaped
+        "recommend_compact_threshold",  # needs a project argument
+        "compute_context_rot",      # needs a project argument
+        "_priced", "_fetch_rows", "_now", "_days_ago", "_today_midnight",
+        "_f7_fallback",
+    }
+
+    def setUp(self):
+        super().setUp()
+        # An unpriced row in the OPUS family. model_rightsizing only sums cost
+        # for opus-family rows, so a sonnet-only fixture leaves that site
+        # uncovered -- which is how it survived the first sweep of this file.
+        self.conn.execute(
+            "INSERT INTO sessions (session_id, timestamp, project, account, "
+            "model, input_tokens, output_tokens, cache_read_tokens, "
+            "cache_creation_tokens, cost_usd, cost_source) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            ("s-unpriced-opus", int(__import__("time").time()) - 400, "alpha",
+             "personal_max", "claude-opus", 3000, 3000, 0, 0, None, "unpriced"))
+        self.conn.commit()
+
+    def test_no_analyzer_entry_point_crashes_on_a_null_cost(self):
+        import inspect
+        called = []
+        for name, fn in sorted(vars(analyzer).items()):
+            if not inspect.isfunction(fn) or fn.__module__ != "analyzer":
+                continue
+            if name in self._SKIP:
+                continue
+            params = list(inspect.signature(fn).parameters.values())
+            if not params or params[0].name != "conn":
+                continue
+            if any(p.default is inspect.Parameter.empty
+                   for p in params[1:]):
+                continue   # needs an argument we cannot invent
+            with self.subTest(function=name):
+                try:
+                    fn(self.conn)
+                except TypeError as e:
+                    if "NoneType" in str(e):
+                        self.fail(
+                            f"analyzer.{name} cannot read a NULL cost_usd: {e}")
+                    raise
+                called.append(name)
+        self.assertGreater(
+            len(called), 12,
+            f"the sweep only reached {len(called)} functions ({called}); if the "
+            "module was refactored this guard may be passing vacuously")
+
+    def test_the_two_sites_that_were_missed_are_covered_by_name(self):
+        """Named explicitly as well as swept, so a change to the sweep's
+        filters cannot quietly drop the exact regressions it was built for."""
+        analyzer.model_rightsizing(self.conn)
+        analyzer.compute_daily_snapshots(self.conn)
+        analyzer.full_analysis(self.conn)
+        analyzer.generate_alerts(self.conn)
 
 
 if __name__ == "__main__":

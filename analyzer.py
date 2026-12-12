@@ -58,7 +58,9 @@ def account_metrics(conn, account="all"):
     rows_today = _fetch_rows(conn, account, _today_midnight())
 
     priced_30d, unpriced_30d = _priced(rows_30d)
-    total_cost_30d = sum(r["cost_usd"] for r in priced_30d)
+    # float() so the type does not depend on whether any row was priced:
+    # sum([]) is int 0, and a caller formatting "%.2f" should not have to care.
+    total_cost_30d = float(sum(r["cost_usd"] for r in priced_30d))
     sessions_today = len(set(r["session_id"] for r in rows_today))
 
     session_tokens_7d = {}
@@ -413,7 +415,9 @@ def model_rightsizing(conn, account="all"):
         if p not in project_opus:
             project_opus[p] = {"output_tokens": [], "cost": 0.0, "sessions": set()}
         project_opus[p]["output_tokens"].append(r["output_tokens"])
-        project_opus[p]["cost"] += r["cost_usd"]
+        # Unpriced rows: tokens count, dollars do not exist. See _priced().
+        if r["cost_usd"] is not None:
+            project_opus[p]["cost"] += r["cost_usd"]
         project_opus[p]["sessions"].add(r["session_id"])
 
     suggestions = []
@@ -454,7 +458,10 @@ def compute_daily_snapshots(conn, account="all", now=None):
         key = (date_str, r["account"], r["project"])
         b = buckets[key]
         b["tokens"] += r["input_tokens"] + r["output_tokens"]
-        b["cost"] += r["cost_usd"]
+        if r["cost_usd"] is not None:
+            b["cost"] += r["cost_usd"]
+        else:
+            b["unpriced"] = b.get("unpriced", 0) + 1
         b["cache_read"] += r["cache_read_tokens"]
         b["cache_create"] += r["cache_creation_tokens"]
         b["sessions"].add(r["session_id"])

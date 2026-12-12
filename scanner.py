@@ -104,6 +104,41 @@ def resolve_project(folder_path, project_map=None):
     return UNKNOWN_PROJECT, "personal_max"
 
 
+def _family_from_raw(model_raw):
+    """The pricing family actually NAMED in the model string, or None.
+
+    This single distinction is the difference between an approximation and an
+    invention, and getting it wrong in both directions is how this function has
+    now been wrong twice.
+
+    normalize_model() answers "claude-sonnet" for any string without "opus" or
+    "haiku" in it -- including "gpt-5.6-sol", "<synthetic>" and "". That DEFAULT
+    is what billed unnameable models at Sonnet rates. But the first fix threw
+    out the derived families with the defaulted one, so "claude-sonnet-4-5",
+    "claude-opus-4-1" and "claude-3-5-sonnet-20241022" -- real, shipping models
+    that simply are not among pricing.py's 13 exact ids -- priced as unknown and
+    their real money left every total. pricing.legacy_drift() says the legacy
+    sonnet rate is "exactly right on input/output/cache_read", so for
+    sonnet-4-5 the old number was CORRECT and None was a regression.
+
+    So: a family token present in the string is evidence, and the family table
+    is a documented approximation of it. No family token is no evidence, and
+    the answer is None. Fable is deliberately absent: it has no legacy family
+    rate, and pricing it as sonnet is the $10-billed-as-$3 error pricing.py
+    warns about -- an exact id or nothing.
+    """
+    if not model_raw:
+        return None
+    m = str(model_raw).lower()
+    if "opus" in m:
+        return "claude-opus"
+    if "haiku" in m:
+        return "claude-haiku"
+    if "sonnet" in m:
+        return "claude-sonnet"
+    return None
+
+
 def compute_cost(model, input_tokens, output_tokens, cache_read, cache_create,
                  model_raw=None, cache_5m=None, cache_1h=None):
     """Cost for one billed request, in USD.
@@ -122,7 +157,11 @@ def compute_cost(model, input_tokens, output_tokens, cache_read, cache_create,
        corpus uses 1-hour writes heavily, so those rows were UNDER-charged
        even where the input/output rates happened to agree.
 
-    A model pricing.py cannot name yields (None, 'unpriced'), NOT a number.
+    Three outcomes, not two:
+      transcript-exact  pricing.py carries this exact model id.
+      family-approx     the string names a family (opus/sonnet/haiku) but not
+                        an id pricing.py carries. Legacy family table, labelled.
+      unpriced          the string names no family at all -> cost is None.
     This reverses a deliberate earlier choice, so the reasoning is recorded:
     the old rule was "an unpriced model must never cost 0", which is right, but
     it offered only two options -- 0 or a guess -- and took the guess. The guess
@@ -160,11 +199,21 @@ def compute_cost(model, input_tokens, output_tokens, cache_read, cache_create,
         if exact is not None:
             return round(exact, 8), "transcript-exact"
 
-    # Either there was no raw model string, or pricing.py does not carry it.
-    # Both mean the same thing: there is no identity here to price. The family
-    # table cannot help -- its key came from normalize_model(), which has
-    # already collapsed the unknown onto "claude-sonnet".
-    return None, "unpriced"
+    # Not an exact id. Three-way, not two-way:
+    family = _family_from_raw(model_raw)
+    if family is None:
+        # No family named in the string, so nothing to approximate from.
+        return None, "unpriced"
+    # A real Claude model outside pricing.py's exact ids. The legacy family
+    # table is an approximation of it -- labelled, so a reader can tell it from
+    # a transcript-exact figure and from the historical NULL rows.
+    rates = MODEL_PRICING[family]
+    cost = 0.0
+    cost += (input_tokens / 1_000_000) * rates["input"]
+    cost += (output_tokens / 1_000_000) * rates["output"]
+    cost += (cache_read / 1_000_000) * rates["cache_read"]
+    cost += (cache_create / 1_000_000) * rates["cache_write"]
+    return round(cost, 8), "family-approx"
 
 
 def parse_timestamp(ts_str):

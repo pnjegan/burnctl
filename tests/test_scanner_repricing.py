@@ -67,27 +67,36 @@ class TestCacheTtlSplit(unittest.TestCase):
             cache_5m=0, cache_1h=M)
         self.assertAlmostEqual(hour / five, 1.6, places=4)
 
-    def test_legacy_path_cannot_tell_them_apart(self):
-        """Proof the old behaviour was TTL-blind, so the fix is not cosmetic.
+    def test_family_approx_path_cannot_tell_them_apart(self):
+        """Proof the family path is TTL-blind, by CALLING it.
 
-        Asserted against the legacy table itself rather than by calling
-        compute_cost() without a model_raw. That call used to exercise the
-        family path; it now returns an explicit unknown, so routing this proof
-        through it would test the new behaviour while claiming to describe the
-        old. The table is the thing that was TTL-blind, and it is still here to
-        be measured.
+        An earlier rewrite asserted this against the pricing table instead of
+        through compute_cost, and was shown to pass against a tree where the
+        defect was fully live -- it had stopped testing a code path at all. It
+        is behavioural again: claude-sonnet-4-5 names a family but is not one of
+        pricing.py's exact ids, so it takes the family table, where a single
+        cache_write rate cannot distinguish a 5m write from a 1h one.
         """
-        legacy = MODEL_PRICING["claude-sonnet"]
-        self.assertEqual(
-            sorted(k for k in legacy if "cache" in k), ["cache_read", "cache_write"],
-            "one cache_write rate and no TTL dimension is the whole defect")
-        self.assertTrue(pricing.LEGACY_CACHE_WRITE_IS_TTL_BLIND)
-        # A 1h write really costs 1.6x a 5m one, which the single rate cannot say.
-        five = pricing.cache_write_rate("claude-sonnet-4-6", "5m")
-        hour = pricing.cache_write_rate("claude-sonnet-4-6", "1h")
+        a, sa = scanner.compute_cost("claude-sonnet", 0, 0, 0, M,
+                                     model_raw="claude-sonnet-4-5",
+                                     cache_5m=M, cache_1h=0)
+        b, sb = scanner.compute_cost("claude-sonnet", 0, 0, 0, M,
+                                     model_raw="claude-sonnet-4-5",
+                                     cache_5m=0, cache_1h=M)
+        self.assertEqual(sa, "family-approx")
+        self.assertEqual(sb, "family-approx")
+        self.assertEqual(a, b, "the family path is TTL-blind, by construction")
+        self.assertAlmostEqual(
+            a, MODEL_PRICING["claude-sonnet"]["cache_write"], places=6)
+        # The exact path CAN tell them apart -- 1.6x -- which is what makes the
+        # blindness above a real loss of information rather than a non-issue.
+        five, _ = scanner.compute_cost("claude-sonnet", 0, 0, 0, M,
+                                       model_raw="claude-sonnet-4-6",
+                                       cache_5m=M, cache_1h=0)
+        hour, _ = scanner.compute_cost("claude-sonnet", 0, 0, 0, M,
+                                       model_raw="claude-sonnet-4-6",
+                                       cache_5m=0, cache_1h=M)
         self.assertAlmostEqual(hour / five, 1.6, places=4)
-        self.assertAlmostEqual(legacy["cache_write"], five, places=6,
-                               msg="so every 1h write was billed at the 5m rate")
 
     def test_absent_split_is_treated_as_five_minute(self):
         """Older JSONL lines have no cache_creation object."""

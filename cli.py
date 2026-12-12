@@ -1103,25 +1103,35 @@ def cmd_show_other():
     print()
 
 
+# Width of the cost column, matching the "Cost 30d" header. Cells are padded
+# to it rather than built from a fixed float width: "$%8.2f" and "$%7.2f?" are
+# both 9 characters only until the number reaches $10,000, at which point the
+# column goes ragged. The test pinned $1,234.56 -- the largest value that could
+# not expose it.
+_COST_CELL_W = 10
+
+
 def _fmt_cost_30d(p):
-    """The 9-character cost cell for one project row.
+    """The cost cell for one project row, padded to _COST_CELL_W.
 
     A project whose requests could not be priced must not read "$0.00". That is
     the same "unknown counted as zero" the scanner stopped doing, reappearing at
     the presentation layer, and it is worse here because it is what a human
     actually reads. Three cases:
 
-      no unpriced rows      -> "$   1.23"
-      some, plus real cost  -> "$  1.23?"  partial total, '?' says so
+      no unpriced rows      -> "$    1.23"
+      some, plus real cost  -> "$   1.23?"  partial total, '?' says so
       all unpriced          -> "  unknown"
     """
     unpriced = p.get("unpriced_rows", 0)
     cost = p["cost_usd_30d"]
     if unpriced and not cost:
-        return f"{'unknown':>9}"
-    if unpriced:
-        return f"${cost:>7.2f}?"
-    return f"${cost:>8.2f}"
+        cell = "unknown"
+    elif unpriced:
+        cell = f"${cost:.2f}?"
+    else:
+        cell = f"${cost:.2f}"
+    return cell.rjust(_COST_CELL_W)
 
 
 def cmd_stats():
@@ -1145,8 +1155,14 @@ def cmd_stats():
         plan = acct_info.get("plan", "max").upper()
         cost = acct_info.get("monthly_cost_usd", 0)
         roi = am.get("subscription_roi", 0)
+        # Every dollar figure below is computed from the priced rows only. When
+        # some rows could not be priced, each one has to say so where it is
+        # read -- a footnote under the table does not reach someone who stops
+        # at the ROI on the first line.
+        unpriced_n = am.get("unpriced_rows_30d", 0)
+        partial = " (partial)" if unpriced_n else ""
 
-        print(f"  {label} ({plan} ${cost}/mo) — ROI: {roi}x")
+        print(f"  {label} ({plan} ${cost}/mo) — ROI: {roi}x{partial}")
         print(f"  {'Project':<15} {'Tokens':>12} {'Cost 30d':>10} {'Cache%':>8} {'Model':<14} {'Sessions':>8}")
         print(f"  {'-' * 73}")
 
@@ -1159,13 +1175,15 @@ def cmd_stats():
             )
 
         print(f"  {'-' * 73}")
-        print(f"  {'TOTAL':<15} {'':>12} ${am['total_cost_30d']:>8.2f} {am['cache_hit_rate']:>7.1f}%")
+        total_cell = (f"${am['total_cost_30d']:.2f}?" if unpriced_n
+                      else f"${am['total_cost_30d']:.2f}").rjust(_COST_CELL_W)
+        print(f"  {'TOTAL':<15} {'':>12} {total_cell} {am['cache_hit_rate']:>7.1f}%")
         print(f"  Sessions today: {am['sessions_today']}  |  Cache ROI: ${am['cache_roi_usd']:.2f}")
         # A total that silently omits rows is not an honest total. These are
         # requests whose model is not in pricing.py, so no figure exists for
         # them -- they are NOT zero, and they are not folded into the dollars
         # above. Their tokens ARE counted in the Tokens column.
-        unpriced = am.get("unpriced_rows_30d", 0)
+        unpriced = unpriced_n
         if unpriced:
             affected = sorted(p["name"] for p in projs if p.get("unpriced_rows"))
             print(f"  Cost unknown: {unpriced} request(s) could not be priced "
