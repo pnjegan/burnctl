@@ -297,3 +297,142 @@ class ReadOnlyCommandsLeaveThePackageDbAlone(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExplicitOverrideNeverFallsBack(unittest.TestCase):
+    """$BURNCTL_DB is an instruction, not a hint.
+
+    resolved_db_path() iterated (DB_PATH, _USER_DB_PATH) and returned the first
+    that EXISTS. With $BURNCTL_DB naming a file that does not exist, DB_PATH was
+    the override but the second candidate won, so every read command answered
+    from ~/.burnctl/data/usage.db -- a database the operator did not name and
+    was not told about.
+
+    Measured before the fix, same command, same missing override, the only
+    difference being whether a HOME database exists:
+        HOME db present -> "Personal (Max) (MAX $100.0/mo) - ROI: 0.0x"
+        HOME db absent  -> "No burnctl data yet."
+
+    An operator who names a database must get THAT database, or be told it
+    cannot be used. Never a different one, silently.
+    """
+
+    def _sandbox(self):
+        """A sandbox whose HOME database is real, populated and NOT the target."""
+        tmp, home = _build_shipped_tree()
+        env = _env(home)
+        _make_real_db(_home_db(home))
+        return tmp, home, env
+
+    def _resolved(self, tmp, env):
+        r = subprocess.run(
+            [sys.executable, "-c",
+             "import db; print(db.DB_PATH); print(db.resolved_db_path())"],
+            cwd=tmp, env=env, capture_output=True, text=True, timeout=60,
+            stdin=subprocess.DEVNULL)
+        if r.returncode != 0:
+            return None, None, r.stderr
+        lines = r.stdout.strip().splitlines()
+        return lines[-2], lines[-1], r.stderr
+
+    def test_explicit_valid_database_is_the_one_used(self):
+        tmp, home, env = self._sandbox()
+        chosen = os.path.join(home, "chosen.db")
+        _make_real_db(chosen)
+        env["BURNCTL_DB"] = chosen
+        dbp, resolved, err = self._resolved(tmp, env)
+        self.assertEqual(os.path.realpath(dbp), os.path.realpath(chosen), err)
+        self.assertEqual(os.path.realpath(resolved), os.path.realpath(chosen))
+
+    def test_explicit_missing_database_does_not_fall_back(self):
+        tmp, home, env = self._sandbox()
+        missing = os.path.join(home, "missing.db")
+        env["BURNCTL_DB"] = missing
+        dbp, resolved, err = self._resolved(tmp, env)
+        self.assertEqual(os.path.realpath(dbp), os.path.realpath(missing), err)
+        self.assertEqual("None", resolved,
+                         "a missing explicit override must resolve to nothing, "
+                         f"not to {resolved}")
+        self.assertNotEqual(os.path.realpath(str(resolved)),
+                            os.path.realpath(_home_db(home)),
+                            "resolution fell back to the unnamed HOME database")
+
+    def test_a_read_command_does_not_report_the_unnamed_home_database(self):
+        """The user-visible half of the same defect."""
+        tmp, home, env = self._sandbox()
+        env["BURNCTL_DB"] = os.path.join(home, "missing.db")
+        r = subprocess.run([sys.executable, "cli.py", "stats"], cwd=tmp, env=env,
+                           capture_output=True, text=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
+        out = r.stdout + r.stderr
+        self.assertNotIn("Traceback", out)
+        self.assertIn("No burnctl data yet", out,
+                      "stats answered from a database the operator never named")
+
+    def test_explicit_corrupt_database_is_named_not_replaced(self):
+        tmp, home, env = self._sandbox()
+        bad = os.path.join(home, "corrupt.db")
+        with open(bad, "wb") as f:
+            f.write(b"definitely not sqlite")
+        env["BURNCTL_DB"] = bad
+        dbp, resolved, err = self._resolved(tmp, env)
+        self.assertEqual(os.path.realpath(resolved), os.path.realpath(bad), err)
+        r = subprocess.run([sys.executable, "cli.py", "stats"], cwd=tmp, env=env,
+                           capture_output=True, text=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
+        out = r.stdout + r.stderr
+        self.assertIn("cannot open database at", out)
+        self.assertIn(os.path.basename(bad), out)
+        self.assertNotIn("Traceback", out)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
+                     "root ignores file permissions")
+    def test_explicit_inaccessible_database_is_named_not_replaced(self):
+        tmp, home, env = self._sandbox()
+        locked = os.path.join(home, "locked.db")
+        _make_real_db(locked)
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o600)
+        env["BURNCTL_DB"] = locked
+        dbp, resolved, err = self._resolved(tmp, env)
+        self.assertEqual(os.path.realpath(dbp), os.path.realpath(locked), err)
+        self.assertNotEqual(os.path.realpath(str(resolved)),
+                            os.path.realpath(_home_db(home)),
+                            "an unreadable explicit override was replaced by the "
+                            "unnamed HOME database")
+        r = subprocess.run([sys.executable, "cli.py", "stats"], cwd=tmp, env=env,
+                           capture_output=True, text=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
+        out = r.stdout + r.stderr
+        self.assertNotIn("Traceback", out)
+        self.assertNotIn("No burnctl data yet", out,
+                         "an unreadable database must not be reported as 'no data'")
+
+    def test_a_command_authorized_to_create_still_creates_at_the_override(self):
+        """The create contract, which the no-fallback rule must not break.
+
+        init_db() targets DB_PATH, not resolved_db_path(), so a command
+        authorized to create a database must still create it exactly where
+        $BURNCTL_DB says -- including when that file does not exist yet. If the
+        no-fallback rule were applied to creation too, `scan` against a fresh
+        explicit path would have nowhere to write.
+        """
+        tmp, home, env = self._sandbox()
+        target = os.path.join(home, "fresh", "created.db")
+        env["BURNCTL_DB"] = target
+        self.assertFalse(os.path.exists(target))
+        r = subprocess.run([sys.executable, "-c", "import db; db.init_db()"],
+                           cwd=tmp, env=env, capture_output=True, text=True,
+                           timeout=120, stdin=subprocess.DEVNULL)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertTrue(os.path.exists(target),
+                        "init_db() must create the database the operator named")
+        con = sqlite3.connect(target)
+        try:
+            n = con.execute("SELECT COUNT(*) FROM sqlite_master "
+                            "WHERE type='table'").fetchone()[0]
+        finally:
+            con.close()
+        self.assertGreater(n, 1, "the created database should carry the schema")
+        # and the unnamed HOME database must not have been created or touched
+        self.assertTrue(os.path.exists(_home_db(home)))

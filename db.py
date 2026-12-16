@@ -140,6 +140,17 @@ def _is_empty_sqlite_db(path):
     return bool(row) and row[0] == 0
 
 
+def _explicit_db_path():
+    """$BURNCTL_DB, expanded, or None when it is unset or blank.
+
+    Deliberately does NOT validate: _default_db_path() owns the absolute-path
+    rule and raises there, at import, once. Re-raising from here would turn
+    every later resolution into a second chance to explode.
+    """
+    env = (os.environ.get("BURNCTL_DB") or "").strip()
+    return os.path.expanduser(env) if env else None
+
+
 def _default_db_path():
     """Where THIS install keeps its database. Reads stay compatible; creates
     stay out of the package.
@@ -179,7 +190,7 @@ def _default_db_path():
     """
     env = (os.environ.get("BURNCTL_DB") or "").strip()
     if env:
-        expanded = os.path.expanduser(env)
+        expanded = _explicit_db_path()
         if not os.path.isabs(expanded):
             # os.path.abspath() would anchor it to the cwd, so one BURNCTL_DB
             # would name a different database from each directory -- exactly the
@@ -344,7 +355,27 @@ def resolved_db_path():
     SINGLE SOURCE of the resolution ORDER. get_conn() consumes this rather than
     duplicating the candidate list, so any path-integrity proof (e.g. the A11
     identical-DB-path obligation) validates the exact order the real code opens.
+
+    $BURNCTL_DB gets NO second candidate. This loop used to run for it too, so
+    an override naming a file that does not exist fell through to
+    _USER_DB_PATH, and every read command answered from ~/.burnctl's database --
+    one the operator had not named and was not told about. Measured 2026-12-16,
+    same command and same missing override, the only variable being whether a
+    HOME database existed: present -> "Personal (Max) (MAX $100.0/mo)";
+    absent -> "No burnctl data yet". An operator who names a database gets THAT
+    database or is told it cannot be used, never a different one.
+
+    Creation is unaffected and must stay that way: init_db() targets DB_PATH, so
+    a command authorised to create still creates exactly where $BURNCTL_DB says,
+    including a path that does not exist yet.
+
+    The rule is keyed on DB_PATH actually BEING the override, not merely on the
+    variable being set, so the tests that monkey-patch db.DB_PATH keep resolving
+    against the path they patched in.
     """
+    explicit = _explicit_db_path()
+    if explicit is not None and DB_PATH == explicit:
+        return explicit if os.path.exists(explicit) else None
     for path in (DB_PATH, _USER_DB_PATH):
         if os.path.exists(path):
             return path
