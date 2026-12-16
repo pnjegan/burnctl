@@ -43,7 +43,17 @@ def _resolve_in(tmp, env):
                        cwd=tmp, env=env, capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         return None, r.stderr
-    return r.stdout.strip().splitlines()[-1], r.stderr
+    path = r.stdout.strip().splitlines()[-1]
+    # Containment, asserted rather than assumed -- the same obligation the
+    # pre-existing _db_path_in helper carries. Every expectation below is a path
+    # inside the sandbox BY CONSTRUCTION, but the ANSWER comes from the app, so
+    # without this a resolution bug could silently point a test at the real
+    # ~/.burnctl database. realpath both sides: macOS mkdtemp yields /var/...
+    # while the app resolves /private/var/...
+    roots = [os.path.realpath(x) for x in (tmp, env.get("HOME") or tmp)]
+    assert any(os.path.realpath(path).startswith(x) for x in roots), (
+        f"sandbox DB path escaped the sandbox: {path} not under any of {roots}")
+    return path, r.stderr
 
 
 def _make_real_db(path):
@@ -105,7 +115,8 @@ class ResolverRungs(unittest.TestCase):
                          "a corrupt package-local DB must still be selected so "
                          "it can be reported, never silently bypassed")
         r = subprocess.run([sys.executable, "cli.py", "stats"], cwd=tmp, env=env,
-                           capture_output=True, text=True, timeout=120)
+                           capture_output=True, text=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
         out = r.stdout + r.stderr
         self.assertIn("cannot open database at", out)
         self.assertNotIn("Traceback", out)
@@ -149,7 +160,8 @@ class ResolverRungs(unittest.TestCase):
         self.assertEqual(os.path.realpath(got), os.path.realpath(bad),
                          "BURNCTL_DB must be obeyed, not silently replaced")
         r = subprocess.run([sys.executable, "cli.py", "stats"], cwd=tmp, env=env,
-                           capture_output=True, text=True, timeout=120)
+                           capture_output=True, text=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
         self.assertNotIn("Traceback", r.stdout + r.stderr)
         self.assertIn("cannot open database at", r.stdout + r.stderr)
 
@@ -170,7 +182,8 @@ class SchemaLessThirdState(unittest.TestCase):
         offenders = []
         for cmd in sorted(db_backed_commands()):
             r = subprocess.run([sys.executable, "cli.py", cmd], cwd=tmp, env=env,
-                               capture_output=True, text=True, timeout=120)
+                               capture_output=True, text=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
             out = r.stdout + r.stderr
             if "Traceback" in out:
                 offenders.append((cmd, out.strip().splitlines()[-1]))
@@ -182,7 +195,8 @@ class SchemaLessThirdState(unittest.TestCase):
         for cmd in ("brief", "stats"):
             with self.subTest(cmd=cmd):
                 r = subprocess.run([sys.executable, "cli.py", cmd], cwd=tmp, env=env,
-                                   capture_output=True, text=True, timeout=120)
+                                   capture_output=True, text=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
                 out = r.stdout + r.stderr
                 self.assertNotIn("Traceback", out)
                 self.assertIn("cannot open database at", out)
@@ -191,7 +205,8 @@ class SchemaLessThirdState(unittest.TestCase):
     def test_statusline_presents_no_fabricated_usage(self):
         tmp, env = self._sandbox_with_empty_db()
         r = subprocess.run([sys.executable, "cli.py", "statusline"], cwd=tmp, env=env,
-                           capture_output=True, text=True, timeout=120)
+                           capture_output=True, text=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
         out = (r.stdout + r.stderr)
         self.assertNotIn("Traceback", out)
         self.assertNotIn("$0/hr", out,
@@ -200,8 +215,14 @@ class SchemaLessThirdState(unittest.TestCase):
                          "statusline must not present a 0t/min reading it cannot support")
 
 
-class ReadOnlyCommandsCreateNothing(unittest.TestCase):
+class ReadOnlyCommandsLeaveThePackageDbAlone(unittest.TestCase):
     """THE critical regression: the 2026-12-16 audit's own command.
+
+    Scope is in the name on purpose. These assertions cover the PACKAGE-LOCAL
+    database only. `waste` still creates a 368,640-byte schema -- under the
+    sandbox HOME now instead of in the package tree -- because cmd_waste calls
+    init_db() before get_conn(). That is pre-existing, identical at b29d684,
+    and deferred; see docs/audits/F4-EVIDENCE-FROM-F1.md.
 
     `python3 cli.py statusline` from inside the package tree, HOME overridden,
     BURNCTL_DB unset -- with a 0-byte package-local data/usage.db present.
@@ -218,7 +239,8 @@ class ReadOnlyCommandsCreateNothing(unittest.TestCase):
         before = (os.path.getsize(pkg), os.stat(pkg).st_mtime_ns,
                   open(pkg, "rb").read())
         r = subprocess.run([sys.executable, "cli.py", cmd], cwd=tmp, env=env,
-                           capture_output=True, text=True, timeout=120)
+                           capture_output=True, text=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
         after = (os.path.getsize(pkg), os.stat(pkg).st_mtime_ns,
                  open(pkg, "rb").read())
         self.assertEqual(before[0], after[0],
@@ -256,7 +278,7 @@ class ReadOnlyCommandsCreateNothing(unittest.TestCase):
                 before = os.path.getsize(target)
                 r = subprocess.run([sys.executable, "cli.py", cmd], cwd=tmp,
                                    env=env, capture_output=True, text=True,
-                                   timeout=120)
+                                   timeout=120, stdin=subprocess.DEVNULL)
                 self.assertEqual(before, os.path.getsize(target),
                                  f"`{cmd}` wrote to a database it then refused")
                 for side in ("-wal", "-shm"):

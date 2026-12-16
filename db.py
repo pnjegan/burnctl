@@ -97,17 +97,39 @@ def _is_empty_sqlite_db(path):
       * POPULATED, or unreadable, or anything else -- also not skipped, so rung
         2's compatibility guarantee is untouched.
 
-    Opened read-only through a URI so that ASKING can never CREATE: the failure
-    this predicate exists to prevent must not be reachable from the predicate.
+    Opened read-only, so this can never CREATE OR ALTER THE DATABASE ITSELF.
+
+    KNOWN LIMIT, measured not assumed: opening a WAL-mode database read-only
+    makes SQLite create its -shm and -wal side files, and read-only is not
+    enough to prevent that. A valid-but-empty WAL-mode file therefore gains two
+    side files beside it, even though this correctly skips it. The database is
+    untouched and the side files carry its 0600 permissions; only the 0-byte
+    case, which is the trap this exists for, avoids the open entirely.
+
+    Do NOT "fix" that with immutable=1. Measured: against a real database whose
+    schema sits in an un-checkpointed WAL, mode=ro reports 1 schema object and
+    mode=ro&immutable=1 reports 0 -- so immutable=1 would make this skip a
+    POPULATED database, which is precisely the data-masking failure the
+    predicate exists to prevent. nolock=1 cannot open a WAL database at all.
     """
+    # A 0-byte file is empty by definition -- no open, so the common case (the
+    # placeholder this exists to skip) creates nothing whatsoever.
+    try:
+        if os.path.getsize(path) == 0:
+            return True
+    except OSError:
+        return False
     # Percent-encode: a '?' or '#' in the path would otherwise be parsed as the
     # URI's query or fragment, and SQLite would open a DIFFERENT file -- which,
     # being absent, reads as "empty" and would make this skip a real database.
-    # That is the very failure this predicate exists to prevent.
+    # surrogateescape, not strict: an undecodable byte in the install path would
+    # otherwise raise UnicodeEncodeError out of this module AT IMPORT TIME, in
+    # the one module whose purpose is that no raw traceback escapes.
     from urllib.parse import quote
     try:
-        conn = sqlite3.connect("file:%s?mode=ro" % quote(path), uri=True)
-    except sqlite3.Error:
+        conn = sqlite3.connect(
+            "file:%s?mode=ro" % quote(path, errors="surrogateescape"), uri=True)
+    except (sqlite3.Error, UnicodeError, ValueError):
         return False          # cannot even open it -- not our "empty" case
     try:
         row = conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
@@ -144,7 +166,7 @@ def _default_db_path():
          any inference.
       2. An existing package-local data/usage.db that is not an EMPTY
          placeholder. Every install predating this function keeps
-         its data there, the maintainer's live 81 MB file among them. Honouring
+         its data there, the maintainer's live 8.8 MB file among them. Honouring
          an existing POPULATED file is what makes this change incapable of
          losing anybody's data: nothing is moved, nothing is migrated, and a
          populated install resolves exactly where it did before. The ONLY case
@@ -218,8 +240,9 @@ def _reject_schema_less_before_opening(path):
     """
     from urllib.parse import quote
     try:
-        conn = sqlite3.connect("file:%s?mode=ro" % quote(path), uri=True)
-    except sqlite3.Error:
+        conn = sqlite3.connect(
+            "file:%s?mode=ro" % quote(path, errors="surrogateescape"), uri=True)
+    except (sqlite3.Error, UnicodeError, ValueError):
         return
     try:
         if _has_identifying_table(conn):
