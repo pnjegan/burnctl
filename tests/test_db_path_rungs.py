@@ -230,6 +230,40 @@ class ReadOnlyCommandsCreateNothing(unittest.TestCase):
                              f"`{cmd}` created {os.path.basename(pkg)}{side}")
         return r
 
+    def test_an_explicitly_named_empty_db_is_not_written_before_rejection(self):
+        """Refusing a database must not first modify it.
+
+        _open_or_create runs `PRAGMA journal_mode=WAL`, which WRITES a header to
+        an empty database. Measured before the fix: a read-only `stats` against
+        an explicitly named 0-byte file took it from 0 to 4,096 bytes and only
+        then reported it unusable. The schema question is now asked read-only,
+        and asked first.
+
+        `waste` is excluded deliberately: cmd_waste calls init_db() before
+        get_conn(), so it CREATES a schema in whatever database it is pointed
+        at. That is a separate defect -- it is the mechanism behind the
+        2026-12-16 incident -- and it is recorded for a later packet rather
+        than fixed here. The package-local trap that made it dangerous is
+        closed by the resolver change above.
+        """
+        tmp, home = _build_shipped_tree()
+        env = _env(home)
+        target = os.path.join(home, "empty.db")
+        env["BURNCTL_DB"] = target
+        for cmd in ("stats", "brief", "daily"):
+            with self.subTest(cmd=cmd):
+                open(target, "wb").close()
+                before = os.path.getsize(target)
+                r = subprocess.run([sys.executable, "cli.py", cmd], cwd=tmp,
+                                   env=env, capture_output=True, text=True,
+                                   timeout=120)
+                self.assertEqual(before, os.path.getsize(target),
+                                 f"`{cmd}` wrote to a database it then refused")
+                for side in ("-wal", "-shm"):
+                    self.assertFalse(os.path.exists(target + side),
+                                     f"`{cmd}` created {side} on a refused DB")
+                self.assertIn("cannot open database at", r.stdout + r.stderr)
+
     def test_statusline_does_not_initialize_package_db(self):
         self._assert_pkg_db_untouched("statusline")
 

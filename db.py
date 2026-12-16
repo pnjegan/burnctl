@@ -204,6 +204,35 @@ def unusable_db_message(exc):
     return f"  burnctl: cannot open database at {exc.path}: {exc.reason}"
 
 
+def _reject_schema_less_before_opening(path):
+    """Raise UnusableDatabase for a schema-less file WITHOUT writing to it.
+
+    _open_or_create runs `PRAGMA journal_mode=WAL`, and on an empty database that
+    pragma WRITES a header -- measured 2026-12-16: a read-only `stats` against an
+    explicitly named 0-byte file took it from 0 to 4,096 bytes before the schema
+    check could reject it. A read command must not modify a database it is about
+    to refuse, so the question is asked read-only and asked FIRST.
+
+    A corrupt or unopenable file is deliberately left to _open_or_create, so its
+    existing wording (the reason string sqlite3 supplies) is unchanged.
+    """
+    from urllib.parse import quote
+    try:
+        conn = sqlite3.connect("file:%s?mode=ro" % quote(path), uri=True)
+    except sqlite3.Error:
+        return
+    try:
+        if _has_identifying_table(conn):
+            return
+        try:
+            conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        except sqlite3.DatabaseError:
+            return        # corrupt, not schema-less -- not this function's call
+    finally:
+        conn.close()
+    raise UnusableDatabase(path, _NOT_A_BURNCTL_DB)
+
+
 def require_burnctl_schema(conn, path):
     """Reject an openable-but-schema-less database on a READ path.
 
@@ -321,6 +350,7 @@ def get_conn():
     """
     path = resolved_db_path()
     if path is not None:
+        _reject_schema_less_before_opening(path)
         conn = _open_or_create(path)
         require_burnctl_schema(conn, path)
         return conn
