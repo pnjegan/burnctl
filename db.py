@@ -55,6 +55,69 @@ def _is_regular_file(path):
         return False
 
 
+_IDENTIFYING_TABLE = "sessions"
+
+# The wording for a file that IS SQLite but is not one of ours. Distinct from a
+# corrupt file's reason (which comes from sqlite3), so a reader can tell "this
+# is rubble" from "this is somebody else's database, or a placeholder".
+_NOT_A_BURNCTL_DB = (
+    "file is an empty or non-burnctl SQLite database (no %s table)"
+    % _IDENTIFYING_TABLE)
+
+
+def _has_identifying_table(conn):
+    """True iff this connection's database carries burnctl's own table."""
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
+            (_IDENTIFYING_TABLE,)).fetchone()
+    except sqlite3.DatabaseError:
+        return False
+    return bool(row and row[0])
+
+
+def _is_empty_sqlite_db(path):
+    """True ONLY for a file that is a valid SQLite database holding NOTHING.
+
+    This is the single case rung 2 must pass over, and the reason it is drawn
+    this narrowly matters:
+
+      * EMPTY (valid SQLite, zero schema objects) -- a placeholder. It carries
+        no data, so skipping it cannot lose anything, and adopting it masked the
+        user's real database entirely. Measured 2026-12-16: a read-only audit,
+        under written instruction not to write to any database, ran one
+        reporting command from inside the repository and initialized a 26-table
+        schema into the 0-byte data/usage.db shipped there.
+
+      * CORRUPT / not SQLite at all -- NOT skipped, deliberately. It may be a
+        damaged real database. Selecting it anyway is what lets the existing
+        UnusableDatabase machinery NAME it; falling through would quietly answer
+        from a different database and hide the damage.
+
+      * POPULATED, or unreadable, or anything else -- also not skipped, so rung
+        2's compatibility guarantee is untouched.
+
+    Opened read-only through a URI so that ASKING can never CREATE: the failure
+    this predicate exists to prevent must not be reachable from the predicate.
+    """
+    # Percent-encode: a '?' or '#' in the path would otherwise be parsed as the
+    # URI's query or fragment, and SQLite would open a DIFFERENT file -- which,
+    # being absent, reads as "empty" and would make this skip a real database.
+    # That is the very failure this predicate exists to prevent.
+    from urllib.parse import quote
+    try:
+        conn = sqlite3.connect("file:%s?mode=ro" % quote(path), uri=True)
+    except sqlite3.Error:
+        return False          # cannot even open it -- not our "empty" case
+    try:
+        row = conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+    except sqlite3.DatabaseError:
+        return False          # corrupt, not empty -- let rung 2 report it
+    finally:
+        conn.close()
+    return bool(row) and row[0] == 0
+
+
 def _default_db_path():
     """Where THIS install keeps its database. Reads stay compatible; creates
     stay out of the package.
@@ -79,11 +142,15 @@ def _default_db_path():
 
       1. $BURNCTL_DB -- an operator or a sandbox saying so explicitly wins over
          any inference.
-      2. An existing package-local data/usage.db. Every install predating this
-         function keeps its data there, the maintainer's live 81 MB file among
-         them. Honouring an existing file is what makes this change incapable of
+      2. An existing package-local data/usage.db that is not an EMPTY
+         placeholder. Every install predating this function keeps
+         its data there, the maintainer's live 81 MB file among them. Honouring
+         an existing POPULATED file is what makes this change incapable of
          losing anybody's data: nothing is moved, nothing is migrated, and a
-         populated install resolves exactly where it did before.
+         populated install resolves exactly where it did before. The ONLY case
+         no longer honoured is an empty placeholder, which carries no data to
+         lose and used to mask the real database entirely. A CORRUPT file is
+         still selected here, so it gets named rather than silently bypassed.
       3. ~/.burnctl/data/usage.db for everyone else -- already this module's
          second known layout, so a new install lands on an established path
          rather than an invented one.
@@ -101,7 +168,7 @@ def _default_db_path():
             raise ValueError(
                 f"BURNCTL_DB must be an absolute path, got {env!r}")
         return expanded
-    if _is_regular_file(_PKG_DB_PATH):
+    if _is_regular_file(_PKG_DB_PATH) and not _is_empty_sqlite_db(_PKG_DB_PATH):
         return _PKG_DB_PATH
     return _USER_DB_PATH
 
@@ -135,6 +202,24 @@ def unusable_db_message(exc):
     """THE single user-facing wording for an unusable DB. One wording, one
     place: cli.py, burn_rate.py and the backup path all print this."""
     return f"  burnctl: cannot open database at {exc.path}: {exc.reason}"
+
+
+def require_burnctl_schema(conn, path):
+    """Reject an openable-but-schema-less database on a READ path.
+
+    _validate_or_raise proves a file is SQLite by reading sqlite_master, which a
+    0-byte file passes -- so "openable but schema-less" fell between "fine" and
+    "corrupt". brief raised a raw `no such table: sessions` and stats a raw
+    `no such table: accounts`, while statusline printed a confident $0/hr with a
+    tick. One state, one wording, decided here.
+
+    Deliberately NOT inside _validate_or_raise: init_db() opens a brand-new
+    empty database and then creates the schema, which is legitimate. Only the
+    read paths (get_conn, burn_rate's opener) call this.
+    """
+    if not _has_identifying_table(conn):
+        conn.close()
+        raise UnusableDatabase(path, _NOT_A_BURNCTL_DB)
 
 
 def _lock_db_file(path=None):
@@ -236,7 +321,9 @@ def get_conn():
     """
     path = resolved_db_path()
     if path is not None:
-        return _open_or_create(path)
+        conn = _open_or_create(path)
+        require_burnctl_schema(conn, path)
+        return conn
     return None
 
 

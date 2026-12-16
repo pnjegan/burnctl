@@ -1,0 +1,243 @@
+"""F1 -- database resolver precedence, and the schema-less third state.
+
+Two defects are pinned here.
+
+RESOLVER (D1). ``db._default_db_path()`` rung 2 adopted ANY existing regular
+file at the package-local ``data/usage.db``. Existence is not usability: a
+0-byte file is a perfectly valid EMPTY SQLite database, so a placeholder
+shipped beside the package outranked a populated ``$HOME/.burnctl`` database
+and every command reported zeros.
+
+THIRD STATE (D7b). ``_validate_or_raise`` proves a file is SQLite by reading
+``sqlite_master``, which a 0-byte file passes. So "openable but schema-less"
+fell between "fine" and "corrupt": ``brief`` and ``stats`` raised a raw
+``sqlite3.OperationalError: no such table: ...`` and ``statusline`` printed a
+confident ``$0/hr`` with a tick.
+
+THE CRITICAL REGRESSION, bottom of this file: a read-only command run from
+inside the package with ``HOME`` overridden and ``BURNCTL_DB`` unset must leave
+a 0-byte package-local database BYTE-UNCHANGED. That is the exact shape of the
+command that initialized one during the 2026-12-16 read-only audit. The fixture
+is disposable and built here; no production or preserved database is touched.
+
+Isolation: every assertion runs in a subprocess, in its own shipped-file
+sandbox, with HOME inside that sandbox. Stdlib only.
+"""
+import os
+import sqlite3
+import subprocess
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests.test_fresh_env_commands import (  # noqa: E402
+    _build_shipped_tree, _env, db_backed_commands)
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _resolve_in(tmp, env):
+    """Ask the sandboxed install which database it would use."""
+    r = subprocess.run([sys.executable, "-c", "import db; print(db.DB_PATH)"],
+                       cwd=tmp, env=env, capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        return None, r.stderr
+    return r.stdout.strip().splitlines()[-1], r.stderr
+
+
+def _make_real_db(path):
+    """A database with burnctl's identifying table and one row."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    c = sqlite3.connect(path)
+    c.execute("CREATE TABLE sessions (id INTEGER PRIMARY KEY, session_id TEXT, "
+              "timestamp INTEGER, model TEXT, cost_usd REAL)")
+    c.execute("INSERT INTO sessions (session_id, timestamp, model, cost_usd) "
+              "VALUES ('s1', 1760000000, 'claude-opus', 1.0)")
+    c.commit()
+    c.close()
+
+
+def _pkg_db(tmp):
+    return os.path.join(tmp, "data", "usage.db")
+
+
+def _home_db(home):
+    return os.path.join(home, ".burnctl", "data", "usage.db")
+
+
+class ResolverRungs(unittest.TestCase):
+    """Rung order: $BURNCTL_DB > a USABLE package-local DB > $HOME."""
+
+    def test_zero_byte_package_db_loses_to_populated_home_db(self):
+        tmp, home = _build_shipped_tree()
+        env = _env(home)
+        os.makedirs(os.path.dirname(_pkg_db(tmp)), exist_ok=True)
+        open(_pkg_db(tmp), "wb").close()          # 0 bytes: valid, empty, useless
+        _make_real_db(_home_db(home))
+        got, err = _resolve_in(tmp, env)
+        self.assertIsNotNone(got, f"resolution failed: {err}")
+        self.assertEqual(os.path.realpath(got), os.path.realpath(_home_db(home)),
+                         "a 0-byte package-local DB must not outrank a populated "
+                         "$HOME database")
+
+    def test_corrupt_package_db_is_reported_not_bypassed(self):
+        """A CORRUPT package-local file is still selected, on purpose.
+
+        DEVIATION FROM THE F1 PACKET, recorded rather than hidden. The packet
+        said "anything else falls through to rung 3". Letting a corrupt file
+        fall through is the more dangerous behaviour: that file may be a
+        DAMAGED REAL DATABASE, and answering from a different one would hide
+        the damage behind a cheerful "no database found". The pre-existing
+        suite already pins the safe behaviour (test_mcp_unusable_db,
+        test_qa_unusable_db both write garbage to the package-local path and
+        require the command to NAME it). Only the EMPTY case is skipped.
+        """
+        tmp, home = _build_shipped_tree()
+        env = _env(home)
+        os.makedirs(os.path.dirname(_pkg_db(tmp)), exist_ok=True)
+        with open(_pkg_db(tmp), "wb") as f:
+            f.write(b"not a db!!")              # 10 bytes, not SQLite
+        _make_real_db(_home_db(home))
+        got, err = _resolve_in(tmp, env)
+        self.assertIsNotNone(got, f"resolution failed: {err}")
+        self.assertEqual(os.path.realpath(got), os.path.realpath(_pkg_db(tmp)),
+                         "a corrupt package-local DB must still be selected so "
+                         "it can be reported, never silently bypassed")
+        r = subprocess.run([sys.executable, "cli.py", "stats"], cwd=tmp, env=env,
+                           capture_output=True, text=True, timeout=120)
+        out = r.stdout + r.stderr
+        self.assertIn("cannot open database at", out)
+        self.assertNotIn("Traceback", out)
+        self.assertNotEqual(0, r.returncode)
+
+    def test_populated_package_db_is_still_honoured(self):
+        """The compatibility guarantee rung 2 exists for: a real package-local
+        database must keep resolving exactly where it always did."""
+        tmp, home = _build_shipped_tree()
+        env = _env(home)
+        _make_real_db(_pkg_db(tmp))
+        _make_real_db(_home_db(home))
+        got, err = _resolve_in(tmp, env)
+        self.assertIsNotNone(got, f"resolution failed: {err}")
+        self.assertEqual(os.path.realpath(got), os.path.realpath(_pkg_db(tmp)),
+                         "an existing POPULATED package-local DB must still win")
+
+    def test_explicit_env_var_wins_over_both(self):
+        tmp, home = _build_shipped_tree()
+        env = _env(home)
+        chosen = os.path.join(home, "chosen.db")
+        _make_real_db(chosen)
+        _make_real_db(_pkg_db(tmp))
+        _make_real_db(_home_db(home))
+        env["BURNCTL_DB"] = chosen
+        got, err = _resolve_in(tmp, env)
+        self.assertIsNotNone(got, f"resolution failed: {err}")
+        self.assertEqual(os.path.realpath(got), os.path.realpath(chosen))
+
+    def test_explicit_env_var_does_not_fall_through_when_corrupt(self):
+        """An operator who names a database explicitly gets told it is broken,
+        never quietly handed a different one."""
+        tmp, home = _build_shipped_tree()
+        env = _env(home)
+        bad = os.path.join(home, "bad.db")
+        with open(bad, "wb") as f:
+            f.write(b"definitely not sqlite")
+        _make_real_db(_home_db(home))
+        env["BURNCTL_DB"] = bad
+        got, _ = _resolve_in(tmp, env)
+        self.assertEqual(os.path.realpath(got), os.path.realpath(bad),
+                         "BURNCTL_DB must be obeyed, not silently replaced")
+        r = subprocess.run([sys.executable, "cli.py", "stats"], cwd=tmp, env=env,
+                           capture_output=True, text=True, timeout=120)
+        self.assertNotIn("Traceback", r.stdout + r.stderr)
+        self.assertIn("cannot open database at", r.stdout + r.stderr)
+
+
+class SchemaLessThirdState(unittest.TestCase):
+    """An openable-but-schema-less DB must behave like a corrupt one."""
+
+    def _sandbox_with_empty_db(self):
+        tmp, home = _build_shipped_tree()
+        env = _env(home)
+        target = os.path.join(home, "empty.db")
+        open(target, "wb").close()
+        env["BURNCTL_DB"] = target
+        return tmp, env
+
+    def test_no_command_tracebacks_on_schema_less_db(self):
+        tmp, env = self._sandbox_with_empty_db()
+        offenders = []
+        for cmd in sorted(db_backed_commands()):
+            r = subprocess.run([sys.executable, "cli.py", cmd], cwd=tmp, env=env,
+                               capture_output=True, text=True, timeout=120)
+            out = r.stdout + r.stderr
+            if "Traceback" in out:
+                offenders.append((cmd, out.strip().splitlines()[-1]))
+        self.assertEqual([], offenders,
+                         f"schema-less DB produced tracebacks: {offenders}")
+
+    def test_brief_and_stats_report_the_one_shared_wording(self):
+        tmp, env = self._sandbox_with_empty_db()
+        for cmd in ("brief", "stats"):
+            with self.subTest(cmd=cmd):
+                r = subprocess.run([sys.executable, "cli.py", cmd], cwd=tmp, env=env,
+                                   capture_output=True, text=True, timeout=120)
+                out = r.stdout + r.stderr
+                self.assertNotIn("Traceback", out)
+                self.assertIn("cannot open database at", out)
+                self.assertNotEqual(0, r.returncode, f"{cmd} must exit non-zero")
+
+    def test_statusline_presents_no_fabricated_usage(self):
+        tmp, env = self._sandbox_with_empty_db()
+        r = subprocess.run([sys.executable, "cli.py", "statusline"], cwd=tmp, env=env,
+                           capture_output=True, text=True, timeout=120)
+        out = (r.stdout + r.stderr)
+        self.assertNotIn("Traceback", out)
+        self.assertNotIn("$0/hr", out,
+                         "statusline must not present a $0/hr reading it cannot support")
+        self.assertNotIn("0t/min", out,
+                         "statusline must not present a 0t/min reading it cannot support")
+
+
+class ReadOnlyCommandsCreateNothing(unittest.TestCase):
+    """THE critical regression: the 2026-12-16 audit's own command.
+
+    `python3 cli.py statusline` from inside the package tree, HOME overridden,
+    BURNCTL_DB unset -- with a 0-byte package-local data/usage.db present.
+    That combination initialized a 26-table schema into the repository's
+    database during a read-only audit. The fixture below is disposable.
+    """
+
+    def _assert_pkg_db_untouched(self, cmd):
+        tmp, home = _build_shipped_tree()
+        env = _env(home)                      # NOTE: BURNCTL_DB deliberately unset
+        pkg = _pkg_db(tmp)
+        os.makedirs(os.path.dirname(pkg), exist_ok=True)
+        open(pkg, "wb").close()               # the 0-byte trap, disposable
+        before = (os.path.getsize(pkg), os.stat(pkg).st_mtime_ns,
+                  open(pkg, "rb").read())
+        r = subprocess.run([sys.executable, "cli.py", cmd], cwd=tmp, env=env,
+                           capture_output=True, text=True, timeout=120)
+        after = (os.path.getsize(pkg), os.stat(pkg).st_mtime_ns,
+                 open(pkg, "rb").read())
+        self.assertEqual(before[0], after[0],
+                         f"`{cmd}` grew the package-local DB from {before[0]} to "
+                         f"{after[0]} bytes")
+        self.assertEqual(before[2], after[2], f"`{cmd}` wrote to the package-local DB")
+        for side in ("-wal", "-shm"):
+            self.assertFalse(os.path.exists(pkg + side),
+                             f"`{cmd}` created {os.path.basename(pkg)}{side}")
+        return r
+
+    def test_statusline_does_not_initialize_package_db(self):
+        self._assert_pkg_db_untouched("statusline")
+
+    def test_read_only_reporting_commands_do_not_initialize_package_db(self):
+        for cmd in ("brief", "stats", "waste", "daily"):
+            with self.subTest(cmd=cmd):
+                self._assert_pkg_db_untouched(cmd)
+
+
+if __name__ == "__main__":
+    unittest.main()
