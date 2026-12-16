@@ -362,8 +362,21 @@ def resolved_db_path():
     one the operator had not named and was not told about. Measured 2026-12-16,
     same command and same missing override, the only variable being whether a
     HOME database existed: present -> "Personal (Max) (MAX $100.0/mo)";
-    absent -> "No burnctl data yet". An operator who names a database gets THAT
-    database or is told it cannot be used, never a different one.
+    absent -> "No burnctl data yet". An operator who names a database now gets
+    THAT database or none, never a different one.
+
+    WHAT THIS DOES NOT DO, measured, so the guarantee is not read as wider than
+    it is: a MISSING override is not NAMED. Returning None puts the read
+    commands on their existing no-database wording, which says "No burnctl data
+    yet. Run `burnctl scan`" and never prints the path. So `BURNCTL_DB=/srv/usage.bd`
+    (a typo for .bd/.db) reports no data, and `scan` then creates a second
+    368,640-byte database AT THE TYPO PATH, splitting the operator's data across
+    two files with nothing naming either. `backup` already does this properly
+    ("source DB missing at <path>"), which makes the inconsistency sharper.
+    Naming it from the read path needs either new shared wording in
+    _DB_NOT_FOUND_ERR or raising instead of returning None, and both change the
+    contract of all 31 DB-backed commands -- wider than this resolver, so it is
+    recorded rather than taken.
 
     Creation is unaffected and must stay that way: init_db() targets DB_PATH, so
     a command authorised to create still creates exactly where $BURNCTL_DB says,
@@ -371,7 +384,13 @@ def resolved_db_path():
 
     The rule is keyed on DB_PATH actually BEING the override, not merely on the
     variable being set, so the tests that monkey-patch db.DB_PATH keep resolving
-    against the path they patched in.
+    against the path they patched in. The cost of that gate, accepted knowingly:
+    when DB_PATH is reassigned after import, or $BURNCTL_DB is changed after
+    import, the no-fallback rule does not apply and the old two-candidate loop
+    runs. A test whose fixture DB silently failed to be created therefore reads
+    the real database instead of failing. That is pre-existing behaviour, the
+    exposure is test-only, and closing it would break the twenty-odd test files
+    that reassign db.DB_PATH.
     """
     explicit = _explicit_db_path()
     if explicit is not None and DB_PATH == explicit:
