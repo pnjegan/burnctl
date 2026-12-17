@@ -181,10 +181,18 @@ class SchemaLessThirdState(unittest.TestCase):
         tmp, env = self._sandbox_with_empty_db()
         offenders = []
         for cmd in sorted(db_backed_commands()):
-            r = subprocess.run([sys.executable, "cli.py", cmd], cwd=tmp, env=env,
-                               capture_output=True, text=True, timeout=120,
-                           stdin=subprocess.DEVNULL)
-            out = r.stdout + r.stderr
+            serves = cmd in ("dashboard", "init")
+            try:
+                r = subprocess.run([sys.executable, "cli.py", cmd], cwd=tmp, env=env,
+                                   capture_output=True, text=True,
+                                   timeout=10 if serves else 120,
+                                   stdin=subprocess.DEVNULL)
+                out = r.stdout + r.stderr
+            except subprocess.TimeoutExpired as e:
+                if not serves:
+                    raise
+                # Still up is the pass: both may create the database, then serve.
+                out = ((e.stdout or b"") + (e.stderr or b"")).decode("utf-8", "replace")
             if "Traceback" in out:
                 offenders.append((cmd, out.strip().splitlines()[-1]))
         self.assertEqual([], offenders,

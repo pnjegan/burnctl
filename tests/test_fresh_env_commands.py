@@ -39,7 +39,7 @@ REAL_DB = os.path.join(REPO, "data", "usage.db")
 # Commands that start a long-running server or shell out to the network; a
 # bounded run that does not traceback is a pass (they are not fresh-install
 # crashes). Everything else must return promptly.
-_SLOW = {"dashboard", "mcp", "qa"}
+_SLOW = {"dashboard", "init", "mcp", "qa"}
 
 
 def discover_commands(src=None):
@@ -119,8 +119,9 @@ def _env(home):
     # sandbox. /tmp is outside the sandbox tree, so without it the LIVE
     # daemon's pidfile makes a sandboxed `dashboard` exit "already running"
     # before it reaches the DB -- and two parallel sandboxes would block each
-    # other.
-    return {"PATH": os.environ.get("PATH", ""), "HOME": home,
+    # other. BROWSER: a bare `dashboard` really starts now, and would open a
+    # tab on the machine running the suite; `true` swallows that.
+    return {"PATH": os.environ.get("PATH", ""), "HOME": home, "BROWSER": "true",
             "LC_ALL": "C.UTF-8", "LANG": "C.UTF-8",
             "BURNCTL_BACKUP_DIR": os.path.join(home, "backups"),
             "BURNCTL_PIDFILE": os.path.join(home, "burnctl.pid")}
