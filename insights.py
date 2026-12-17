@@ -718,7 +718,14 @@ def generate_insights(conn=None):
             "         MAX(is_subagent) AS sa"
             "  FROM sessions GROUP BY session_id, source_path"
             ") "
-            "SELECT project, account, COUNT(*) AS sessions,"
+            # The ratio averages over TRANSCRIPTS (above), but `sessions` must
+            # stay in session units: the emitted message says "sessions average
+            # N Read calls", est_tokens multiplies it by 6.9K, and
+            # `HAVING sessions > 3` gates on it. COUNT(*) here would count
+            # transcripts -- inflating the estimate, and counting the six
+            # misclassified ssh-<uuid>/agent-*.jsonl files as sessions of their
+            # own rather than folding them into their parent.
+            "SELECT project, account, COUNT(DISTINCT session_id) AS sessions,"
             "       AVG(rc) AS avg_reads, AVG(tc) AS avg_tools,"
             "       AVG(CAST(rc AS FLOAT) / NULLIF(tc, 0)) AS read_ratio "
             "FROM sess "
