@@ -125,6 +125,11 @@ def parse_codex_rollout(filepath):
         "cache_read_tokens": cached_t,
         "cache_creation_tokens": 0,  # Codex doesn't distinguish cache-write; verify if this matters for your cost math
         "cost_usd": cost,
+        # Exact Codex model id, priced from config.MODEL_PRICING. Not
+        # 'transcript-exact', which means pricing.py's Anthropic table. Left
+        # blank, these rows read as legacy Claude estimates.
+        "model_exact": model_norm,
+        "cost_source": "codex-config",
         "source_path": filepath,
     }
 
