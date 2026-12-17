@@ -382,6 +382,10 @@ def check_researcher_staleness():
     human notices before pitch-day relies on stale intel.
     """
     rr_dir = Path(__file__).parent / "research-reports"
+    if not rr_dir.is_dir() and not (REPO_DIR / ".git").exists():
+        # An installed package, not a checkout: the cron that writes this folder
+        # runs only on the maintainer's machine, so its absence is not a fault.
+        return OK, "not applicable — research-reports/ exists only in a maintainer checkout"
     if not rr_dir.is_dir():
         return DOD, "research-reports/ directory missing — burnctl-researcher not set up"
     target = rr_dir / "latest.md"

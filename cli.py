@@ -554,6 +554,7 @@ def cmd_scan():
 
 def cmd_waste():
     """Run waste-pattern detection standalone and print a summary."""
+    _connect_or_exit().close()  # no usable DB -> stop; init_db() would create one
     init_db()
     conn = get_conn()
     from waste_patterns import detect_all as _detect_waste
@@ -2000,7 +2001,7 @@ def cmd_fix_start():
     import argparse
     parser = argparse.ArgumentParser(prog="burnctl fix start")
     parser.add_argument("description", help="Description of the fix")
-    parser.add_argument("--project", required=True, help="Project name (LIKE %X% match)")
+    parser.add_argument("--project", required=True, help="Project name (LIKE %%X%% match)")
     args = parser.parse_args(sys.argv[3:])
     from fix_measurement import start_fix
     start_fix(args.description, args.project)

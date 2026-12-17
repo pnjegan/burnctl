@@ -219,10 +219,8 @@ class ReadOnlyCommandsLeaveThePackageDbAlone(unittest.TestCase):
     """THE critical regression: the 2026-12-16 audit's own command.
 
     Scope is in the name on purpose. These assertions cover the PACKAGE-LOCAL
-    database only. `waste` still creates a 368,640-byte schema -- under the
-    sandbox HOME now instead of in the package tree -- because cmd_waste calls
-    init_db() before get_conn(). That is pre-existing, identical at b29d684,
-    and deferred; see docs/audits/F4-EVIDENCE-FROM-F1.md.
+    database only. That `waste` creates no database anywhere else either is
+    covered by tests/test_fix_loop_end_to_end.py.
 
     `python3 cli.py statusline` from inside the package tree, HOME overridden,
     BURNCTL_DB unset -- with a 0-byte package-local data/usage.db present.
@@ -261,18 +259,15 @@ class ReadOnlyCommandsLeaveThePackageDbAlone(unittest.TestCase):
         then reported it unusable. The schema question is now asked read-only,
         and asked first.
 
-        `waste` is excluded deliberately: cmd_waste calls init_db() before
-        get_conn(), so it CREATES a schema in whatever database it is pointed
-        at. That is a separate defect -- it is the mechanism behind the
-        2026-12-16 incident -- and it is recorded for a later packet rather
-        than fixed here. The package-local trap that made it dangerous is
-        closed by the resolver change above.
+        `waste` was excluded until F4A: it called init_db() first, so it
+        CREATED a schema in whatever database it was pointed at -- the
+        mechanism behind the 2026-12-16 incident.
         """
         tmp, home = _build_shipped_tree()
         env = _env(home)
         target = os.path.join(home, "empty.db")
         env["BURNCTL_DB"] = target
-        for cmd in ("stats", "brief", "daily"):
+        for cmd in ("stats", "brief", "daily", "waste"):
             with self.subTest(cmd=cmd):
                 open(target, "wb").close()
                 before = os.path.getsize(target)
