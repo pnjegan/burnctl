@@ -2201,6 +2201,17 @@ def set_setting(conn, key, value):
     conn.commit()
 
 
+def cost_text(known, unknown_rows, places=2):
+    """A cost for display, when `unknown_rows` of its requests have no price.
+
+    Same three cases as `burnctl stats`: "$1.23", "$1.23?" (a partial total)
+    and "unknown". SUM() skips NULLs, so `known` alone cannot tell them apart.
+    """
+    if unknown_rows and not known:
+        return "unknown"
+    return f"${known or 0:.{places}f}" + ("?" if unknown_rows else "")
+
+
 def get_real_story_insights():
     """Compute verified story cards from actual DB data. Returns a list of dicts."""
     conn = get_conn()
@@ -2291,7 +2302,8 @@ def get_real_story_insights():
     row = conn.execute(
         "SELECT parent_session_id, project, account, "
         "  COUNT(*) as subagent_count, "
-        "  SUM(cost_usd) as subagent_cost "
+        "  SUM(cost_usd) as subagent_cost, "
+        "  SUM(cost_usd IS NULL) as unpriced "
         "FROM sessions "
         "WHERE is_subagent = 1 AND timestamp > ? "
         "GROUP BY parent_session_id "
@@ -2300,13 +2312,20 @@ def get_real_story_insights():
         (cutoff_30d,),
     ).fetchone()
     if row and row["subagent_count"]:
+        if not row["unpriced"]:
+            spend = f"costing ${row['subagent_cost']:.2f} API equivalent"
+        elif row["subagent_cost"]:
+            spend = (f"costing at least ${row['subagent_cost']:.2f} API "
+                     f"equivalent ({row['unpriced']} of unknown cost)")
+        else:
+            spend = "cost unknown"
         stories.append({
             "type": "subagent_spike", "badge": "Sub-agent Spike",
             "account": row["account"],
             "title": f"{row['project']}: One session spawned {row['subagent_count']} sub-agents",
             "finding": (
                 f"Single parent session created {row['subagent_count']} sub-agents "
-                f"costing ${row['subagent_cost']:.2f} API equivalent — "
+                f"{spend} — "
                 f"invisible without sub-agent tracking"
             ),
             "what_to_do": "Add max sub-agent limit to your agent orchestration",
@@ -2315,12 +2334,17 @@ def get_real_story_insights():
         })
 
     # STORY 5 — Daily cost spike
-    daily_rows = conn.execute(
-        "SELECT date(timestamp, 'unixepoch') as day, SUM(cost_usd) as daily_cost "
+    # A day with any unknown cost has no true total: counting it as a low day
+    # would shrink the average and invent a spike. Compare known days only.
+    all_days = conn.execute(
+        "SELECT date(timestamp, 'unixepoch') as day, SUM(cost_usd) as daily_cost, "
+        "SUM(cost_usd IS NULL) as unpriced "
         "FROM sessions WHERE timestamp > ? "
         "GROUP BY day ORDER BY daily_cost DESC",
         (cutoff_14d,),
     ).fetchall()
+    daily_rows = [r for r in all_days if not r["unpriced"]]
+    left_out = len(all_days) - len(daily_rows)
     if len(daily_rows) >= 3:
         avg_daily = sum(r["daily_cost"] for r in daily_rows) / len(daily_rows)
         top = daily_rows[0]
@@ -2333,6 +2357,8 @@ def get_real_story_insights():
                 "finding": (
                     f"Highest day was ${top['daily_cost']:.2f} API equiv — "
                     f"{multiplier}x your 14-day average of ${avg_daily:.2f}"
+                    + (f" ({left_out} day(s) left out: cost unknown)"
+                       if left_out else "")
                 ),
                 "what_to_do": "Check what ran that day. Add daily budget alerts to catch this earlier.",
                 "verified": True,
