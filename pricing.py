@@ -20,6 +20,8 @@ rates. They are identified by `sessions.cost_source IS NULL` — 79.3% of rows a
 the time of writing — and any sum spanning both populations mixes two tables.
 """
 
+import re
+
 SOURCE = (
     "Anthropic first-party API list rates, per million tokens. Read 2026-11-11 "
     "from the Claude Code bundled `claude-api` skill, 'Current Models' table, "
@@ -28,7 +30,10 @@ SOURCE = (
     "The 1-hour cache-write factor of 2.00x and its live-bill verification "
     "(19,848 1h-cache tokens on haiku = $0.039696 of a $0.04004 bill, "
     "2026-09-27) come from a sibling internal rate table, which is the "
-    "better-sourced of the two tables this file reconciles."
+    "better-sourced of the two tables this file reconciles. "
+    "The entries marked 2026-12-17 in PRICES, the regional Bedrock premium and "
+    "two corrected cache reads (Sonnet 5.5, Mythos 5.1) were read that day from "
+    "https://platform.claude.com/docs/en/about-claude/pricing.md"
 )
 
 SOURCE_DATE = "2026-11-11"
@@ -36,6 +41,12 @@ UPSTREAM_CACHE_DATE = "2026-10-06"
 
 # Per million tokens, USD. Keys are exact model IDs — never date-suffixed.
 PRICES = {
+    # Fable 5.2, fetched 2026-12-17 from
+    # https://platform.claude.com/docs/en/about-claude/pricing.md
+    # USD per MTok: input $8, 5m cache write $10, 1h cache write $16,
+    # cache read $0.20, output $40. The writes equal CACHE_MULT x input; the
+    # read does not (0.025x), so it has its own CACHE_READ entry.
+    "claude-fable-5-2":  {"input": 8.00,  "output": 40.00},
     "claude-fable-5-1":  {"input": 10.00, "output": 50.00},
     "claude-mythos-5-1": {"input": 10.00, "output": 50.00},
     "claude-fable-5":    {"input": 10.00, "output": 50.00},
@@ -49,6 +60,26 @@ PRICES = {
     "claude-sonnet-4-6": {"input": 3.00,  "output": 15.00},
     "claude-haiku-5-5":  {"input": 0.10,  "output": 0.50},
     "claude-haiku-4-5":  {"input": 1.00,  "output": 5.00},
+
+    # The rest of the models on that page, fetched 2026-12-17 from the same URL.
+    # USD per MTok, as printed:
+    #               input   5m write  1h write  cache read  output
+    #   Mythos 5.2  $8      $10       $16       $0.20       $40
+    #   Mythos 5    $10     $12.50    $20       $1          $50
+    #   Opus 4.5    $5      $6.25     $10       $0.50       $25
+    #   Opus 4.1    $15     $18.75    $30       $1.50       $75
+    #   Opus 4      $15     $18.75    $30       $1.50       $75
+    #   Sonnet 4.5  $3      $3.75     $6        $0.30       $15
+    #   Sonnet 4    $3      $3.75     $6        $0.30       $15
+    # The page marks Opus 4.1, Opus 4, Sonnet 4.5 and Sonnet 4 as retired except
+    # on partner clouds. They stay listed because old transcripts name them too.
+    "claude-mythos-5-2": {"input": 8.00,  "output": 40.00},
+    "claude-mythos-5":   {"input": 10.00, "output": 50.00},
+    "claude-opus-4-5":   {"input": 5.00,  "output": 25.00},
+    "claude-opus-4-1":   {"input": 15.00, "output": 75.00},
+    "claude-opus-4":     {"input": 15.00, "output": 75.00},
+    "claude-sonnet-4-5": {"input": 3.00,  "output": 15.00},
+    "claude-sonnet-4":   {"input": 3.00,  "output": 15.00},
 }
 
 # Cache-read rates that are published per model rather than as a multiple of
@@ -57,8 +88,13 @@ PRICES = {
 # published cache-read rate is $0.20 — a flat 0.10x overstates it by 2x.
 # A flat-multiplier table applies 0.10x unconditionally and inherits that error.
 CACHE_READ = {
+    "claude-fable-5-2":  0.20,
+    "claude-mythos-5-2": 0.20,
     "claude-opus-5-5":   0.20,
-    "claude-sonnet-5-5": 0.20,
+    # Corrected 2026-12-17 from the pricing.md page cited in PRICES. Sonnet 5.5
+    # read $0.20 here, and Mythos 5.1 had no entry, so it took 0.10x = $1.00.
+    "claude-sonnet-5-5": 0.10,
+    "claude-mythos-5-1": 0.25,
     "claude-fable-5-1":  0.25,
 }
 
@@ -120,21 +156,55 @@ LEGACY_FAMILY_ASSUMED_AS = {
 LEGACY_CACHE_WRITE_IS_TTL_BLIND = True
 
 
+# Regional Bedrock endpoints cost 10 percent more than global ones for Claude
+# 4.5 and later; _NO_REGIONAL_PREMIUM lists the older models in PRICES. Same page
+# and date as Fable 5.2 above, section "Cloud platform pricing". The prefixes are
+# the ones Anthropic documents, at
+# https://platform.claude.com/docs/en/build-with-claude/claude-on-amazon-bedrock-legacy
+# An undocumented prefix is refused: us-gov, for one, has no such premium.
+#
+# Only an id that names its region can be charged for it. A bare `anthropic.`
+# id, and every Vertex id, looks the same on a global and a regional endpoint;
+# those get the global rate, which is 10 percent low if the call was regional.
+REGIONAL_PREMIUM = 1.10
+_REGIONAL_PREFIXES = ("us", "eu", "jp", "au")
+_NO_REGIONAL_PREMIUM = ("claude-opus-4-1", "claude-opus-4", "claude-sonnet-4")
+
+# [region.]anthropic.ID[-YYYYMMDD][-vN[:N]]  Bedrock
+# ID[@YYYYMMDD]                              Vertex
+# ID[-YYYYMMDD]                              first-party
+# each with an optional [1m] cost-state suffix.
+_MODEL_STRING = re.compile(
+    r"(?P<bedrock>(?:(?P<region>global|%s)\.)?anthropic\.)?"
+    r"(?P<id>claude-[a-z0-9-]+?)"
+    r"(?:[-@][0-9]{8})?"
+    r"(?P<version>-v[0-9]+(?::[0-9]+)?)?"
+    r"(?:\[1m\])?" % "|".join(_REGIONAL_PREFIXES))
+
+
+def _parse_model(model):
+    """(exact model ID, price multiplier), or (None, None) if not priced."""
+    match = _MODEL_STRING.fullmatch(str(model or "").strip().lower())
+    if match is None or match["id"] not in PRICES:
+        return None, None
+    if match["version"] and not match["bedrock"]:
+        return None, None
+    premium = (match["region"] in _REGIONAL_PREFIXES
+               and match["id"] not in _NO_REGIONAL_PREMIUM)
+    return match["id"], REGIONAL_PREMIUM if premium else 1.0
+
+
 def normalise_model(model):
     """Exact model ID for a raw model string, or None if it is not priced.
 
-    Strips the `[1m]` cost-state suffix and a trailing `-YYYYMMDD` snapshot
-    date, matching the sibling table's normaliser so the two agree on keys. Returns
-    None rather than guessing — an unpriced model must never silently cost 0,
-    and must never silently be charged as something else.
+    Accepts the first-party, Bedrock and Vertex spellings in _MODEL_STRING, in
+    any case and with surrounding whitespace. Returns None rather than guessing:
+    an unpriced model must never silently cost 0, and must never silently be
+    charged as something else.
+
+    The ID alone does not carry the regional Bedrock premium; cost_of() does.
     """
-    m = str(model or "")
-    if m.endswith("[1m]"):
-        m = m[:-4]
-    parts = m.rsplit("-", 1)
-    if len(parts) == 2 and len(parts[1]) == 8 and parts[1].isdigit():
-        m = parts[0]
-    return m if m in PRICES else None
+    return _parse_model(model)[0]
 
 
 def cache_read_rate(model_id):
@@ -157,7 +227,7 @@ def cost_of(model, tokens):
     Returns None for an unknown model so the caller must decide what to do;
     a silent 0.0 is how an unpriced model disappears from a cost report.
     """
-    model_id = normalise_model(model)
+    model_id, multiplier = _parse_model(model)
     if model_id is None:
         return None
     p = PRICES[model_id]
@@ -168,7 +238,7 @@ def cost_of(model, tokens):
     total += tokens.get("cache_read", 0) / per * cache_read_rate(model_id)
     total += tokens.get("cache_5m", 0) / per * cache_write_rate(model_id, "5m")
     total += tokens.get("cache_1h", 0) / per * cache_write_rate(model_id, "1h")
-    return total
+    return total * multiplier
 
 
 def legacy_drift():

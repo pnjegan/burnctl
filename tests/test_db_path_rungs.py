@@ -179,12 +179,23 @@ class SchemaLessThirdState(unittest.TestCase):
 
     def test_no_command_tracebacks_on_schema_less_db(self):
         tmp, env = self._sandbox_with_empty_db()
+        env["PYTHONUNBUFFERED"] = "1"  # or a killed server's output is lost
         offenders = []
         for cmd in sorted(db_backed_commands()):
-            r = subprocess.run([sys.executable, "cli.py", cmd], cwd=tmp, env=env,
-                               capture_output=True, text=True, timeout=120,
-                           stdin=subprocess.DEVNULL)
-            out = r.stdout + r.stderr
+            serves = cmd in ("dashboard", "init")
+            try:
+                r = subprocess.run([sys.executable, "cli.py", cmd], cwd=tmp, env=env,
+                                   capture_output=True, text=True,
+                                   timeout=10 if serves else 120,
+                                   stdin=subprocess.DEVNULL)
+                out = r.stdout + r.stderr
+            except subprocess.TimeoutExpired as e:
+                if not serves:
+                    raise
+                # Still up is the pass: both may create the database, then serve.
+                out = ((e.stdout or b"") + (e.stderr or b"")).decode("utf-8", "replace")
+                # The restart loop is "still up" too, and prints no traceback.
+                self.assertNotIn("crashed (attempt", out, cmd)
             if "Traceback" in out:
                 offenders.append((cmd, out.strip().splitlines()[-1]))
         self.assertEqual([], offenders,
@@ -219,10 +230,8 @@ class ReadOnlyCommandsLeaveThePackageDbAlone(unittest.TestCase):
     """THE critical regression: the 2026-12-16 audit's own command.
 
     Scope is in the name on purpose. These assertions cover the PACKAGE-LOCAL
-    database only. `waste` still creates a 368,640-byte schema -- under the
-    sandbox HOME now instead of in the package tree -- because cmd_waste calls
-    init_db() before get_conn(). That is pre-existing, identical at b29d684,
-    and deferred; see docs/audits/F4-EVIDENCE-FROM-F1.md.
+    database only. That `waste` creates no database anywhere else either is
+    covered by tests/test_fix_loop_end_to_end.py.
 
     `python3 cli.py statusline` from inside the package tree, HOME overridden,
     BURNCTL_DB unset -- with a 0-byte package-local data/usage.db present.
@@ -261,18 +270,15 @@ class ReadOnlyCommandsLeaveThePackageDbAlone(unittest.TestCase):
         then reported it unusable. The schema question is now asked read-only,
         and asked first.
 
-        `waste` is excluded deliberately: cmd_waste calls init_db() before
-        get_conn(), so it CREATES a schema in whatever database it is pointed
-        at. That is a separate defect -- it is the mechanism behind the
-        2026-12-16 incident -- and it is recorded for a later packet rather
-        than fixed here. The package-local trap that made it dangerous is
-        closed by the resolver change above.
+        `waste` was excluded until F4A: it called init_db() first, so it
+        CREATED a schema in whatever database it was pointed at -- the
+        mechanism behind the 2026-12-16 incident.
         """
         tmp, home = _build_shipped_tree()
         env = _env(home)
         target = os.path.join(home, "empty.db")
         env["BURNCTL_DB"] = target
-        for cmd in ("stats", "brief", "daily"):
+        for cmd in ("stats", "brief", "daily", "waste"):
             with self.subTest(cmd=cmd):
                 open(target, "wb").close()
                 before = os.path.getsize(target)

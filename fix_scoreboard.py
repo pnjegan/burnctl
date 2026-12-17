@@ -7,7 +7,7 @@ Real `fixes.status` values on production data:
   confirmed (= the "applied" equivalent), measuring
 
 Real `fix_measurements.verdict` values:
-  improving, neutral, worsened, insufficient_data
+  improving, neutral, worsened, insufficient_data, cannot_compare
 
 Real `delta_json` keys:
   tokens_saved (int, top-level)
@@ -167,6 +167,9 @@ def run_fix_scoreboard():
         elif verdict == "insufficient_data":
             pending += 1
             impact = f"need more sessions  (status={status})"
+        elif verdict == "cannot_compare":
+            pending += 1
+            impact = "cannot compare — some requests have no known cost"
         else:
             pending += 1
             impact = f"awaiting measurement  (status={status})"

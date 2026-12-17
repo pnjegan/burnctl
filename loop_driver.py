@@ -42,11 +42,15 @@ import loop_runner
 
 # The machine-wide-attribution caveat, surfaced IN the escalation record so the
 # human reading a budget stop is never misled about what the number measures.
+# Unknown spend is the one thing over-counting cannot cover: a request with no
+# known price adds nothing to a sum. The probe reports it as None and the driver
+# stops ("usd-unknown"), because a dollar cap cannot bind on an unknown amount.
 KNOWN_LIMITATIONS = [
     "budget attribution is machine-wide: the telemetry probe sums ALL sessions "
     "with timestamp >= run_start, not just this loop's own spend. In wet/live mode "
     "concurrent unrelated sessions over-count -> possible FALSE budget escalation. "
-    "Fail-safe (never under-counts, never burns past budget). Precise per-loop "
+    "Fail-safe (never under-counts, never burns past budget; spend of unknown "
+    "cost, from any session, stops the loop as usd-unknown). Precise per-loop "
     "attribution is deferred to the wet-run goal (GOAL-FRICTION-REMEDIES).",
 ]
 
@@ -160,6 +164,9 @@ def telemetry_budget_probe(run_start, conn_factory=None):
     """REAL budget source: cumulative (tokens, usd) from burnctl's own telemetry
     for every `sessions` row with timestamp >= run_start.
 
+    usd is None when any of those rows has no known cost. SUM() would skip them
+    and COALESCE would call the result 0.0: free spending, as far as a cap knows.
+
     Machine-wide by construction (see KNOWN_LIMITATIONS) — conservative/fail-safe.
     conn_factory defaults to db.get_conn (canonical resolver, no hardcoded path);
     tests inject a factory over a seeded sessions table to exercise this real SQL."""
@@ -171,11 +178,12 @@ def telemetry_budget_probe(run_start, conn_factory=None):
         return (0, 0.0)
     row = conn.execute(
         "SELECT COALESCE(SUM(input_tokens + output_tokens), 0), "
-        "       COALESCE(SUM(cost_usd), 0.0) "
+        "       COALESCE(SUM(cost_usd), 0.0), "
+        "       COALESCE(SUM(cost_usd IS NULL), 0) "
         "FROM sessions WHERE timestamp >= ?",
         (run_start,),
     ).fetchone()
-    return (int(row[0]), float(row[1]))
+    return (int(row[0]), None if row[2] else float(row[1]))
 
 
 def make_telemetry_probe(run_start, conn_factory=None):
@@ -225,7 +233,7 @@ class LoopDriver:
         self.max_tokens = max_tokens
         self.max_usd = max_usd
         self.stall_patience = stall_patience
-        self.budget_probe = budget_probe          # () -> (tokens:int, usd:float)
+        self.budget_probe = budget_probe          # () -> (tokens:int, usd:float|None=unknown)
         self.rule_table = dict(rule_table)
         self.done_checks = dict(done_checks)      # name -> callable(AttemptResult)->bool
         self.budget_source = budget_source
@@ -284,18 +292,25 @@ class LoopDriver:
                                 wet_executions=wet_executions)
 
         base_tok, base_usd = self.budget_probe()
-        used_tok, used_usd = 0, 0
+
+        def spent():
+            tok, usd = self.budget_probe()
+            unknown = usd is None or base_usd is None
+            return tok - base_tok, None if unknown else usd - base_usd
 
         while True:
             # ── OUTER CAPS (between attempts, before spending another) ──
+            used_tok, used_usd = spent()
             if outer >= self.max_iterations:
                 return self._record("cap-iterations", outer, inner_total, best_green,
                                     last, used_tok, used_usd, dry_run_remedies=dry_run_remedies,
                                     wet_executions=wet_executions)
-            tok, usd = self.budget_probe()
-            used_tok, used_usd = tok - base_tok, usd - base_usd
             if used_tok >= self.max_tokens:
                 return self._record("cap-tokens", outer, inner_total, best_green,
+                                    last, used_tok, used_usd, dry_run_remedies=dry_run_remedies,
+                                    wet_executions=wet_executions)
+            if used_usd is None:
+                return self._record("usd-unknown", outer, inner_total, best_green,
                                     last, used_tok, used_usd, dry_run_remedies=dry_run_remedies,
                                     wet_executions=wet_executions)
             if used_usd >= self.max_usd:
@@ -316,10 +331,11 @@ class LoopDriver:
             else:
                 stall_counter += 1
 
+            # Exits below call spent() again so the record includes THIS attempt.
             # ── DONE (four-way AND-gate; nothing softer) ──
             if attempt.overall_green and self._all_done_checks(attempt):
                 return self._record("done", outer, inner_total, best_green,
-                                    last, used_tok, used_usd, dry_run_remedies=dry_run_remedies,
+                                    last, *spent(), dry_run_remedies=dry_run_remedies,
                                     wet_executions=wet_executions)
 
             # ── ROUTE the blocking failure by its class ──
@@ -329,7 +345,7 @@ class LoopDriver:
                 if decision.action == "ESCALATE":
                     stopped = "gate-remedy-escalation" if decision.escalate_to else "gate-human"
                     return self._record(stopped, outer, inner_total, best_green, last,
-                                        used_tok, used_usd, decision=decision,
+                                        *spent(), decision=decision,
                                         dry_run_remedies=dry_run_remedies,
                                         wet_executions=wet_executions)
                 if decision.action == "WET_EXECUTE":
@@ -344,7 +360,7 @@ class LoopDriver:
                         stopped = ("gate-remedy-escalation" if decision.escalate_to
                                    else "remedy-failed")
                         return self._record(stopped, outer, inner_total, best_green, last,
-                                            used_tok, used_usd, decision=decision,
+                                            *spent(), decision=decision,
                                             dry_run_remedies=dry_run_remedies,
                                             wet_executions=wet_executions)
                     feedback = f"wet remedy ok (exit 0): {rule.remedy}"   # re-run
@@ -354,7 +370,7 @@ class LoopDriver:
                         # Wet mode + this rule is NOT allow-listed (default-deny): log
                         # the intent and STOP — never silently spin on an un-armed remedy.
                         return self._record("remedy-not-armed", outer, inner_total, best_green,
-                                            last, used_tok, used_usd, decision=decision,
+                                            last, *spent(), decision=decision,
                                             dry_run_remedies=dry_run_remedies,
                                             wet_executions=wet_executions)
                     feedback = decision.remedy_logged                 # dry-run default: re-run
@@ -366,7 +382,7 @@ class LoopDriver:
             # ── STALL terminate (after routing, so a routed-but-stuck loop ends) ──
             if stall_counter >= self.stall_patience:
                 return self._record("stall", outer, inner_total, best_green,
-                                    last, used_tok, used_usd, dry_run_remedies=dry_run_remedies,
+                                    last, *spent(), dry_run_remedies=dry_run_remedies,
                                     wet_executions=wet_executions)
 
     # -- the structured "why I stopped" escalation record --
@@ -374,7 +390,7 @@ class LoopDriver:
                 used_tokens, used_usd, decision=None, dry_run_remedies=(),
                 wet_executions=()):
         return {
-            # done | cap-iterations | cap-tokens | cap-usd | stall | gate-human |
+            # done | cap-iterations | cap-tokens | cap-usd | usd-unknown | stall | gate-human |
             # gate-remedy-escalation | remedy-not-armed | remedy-failed | dirty-tree
             "stopped_by": stopped_by,
             "done": stopped_by == "done",
@@ -391,7 +407,7 @@ class LoopDriver:
             "last_axes": (last.axes if last else None),
             "budget": {
                 "tokens_used": used_tokens,
-                "usd_used": used_usd,
+                "usd_used": used_usd,       # None = unknown, NOT zero
                 "max_tokens": self.max_tokens,
                 "max_usd": self.max_usd,
                 "source": self.budget_source,

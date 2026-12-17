@@ -145,7 +145,7 @@ def _pick_free_port(start, end):
     return None
 
 
-def cmd_dashboard():
+def cmd_dashboard(skip_init=False):
     global _pid_lock_handle
     # Validate the DB BEFORE taking the single-instance lock or a port: an
     # unusable DB is reported by main()'s one handler, and a start that cannot
@@ -196,7 +196,11 @@ def cmd_dashboard():
 
     while restart_count <= MAX_RESTARTS:
         try:
-            _run_dashboard(args.port, args.no_browser, args.skip_init)
+            if _run_dashboard(args.port, args.no_browser, args.skip_init or skip_init):
+                # The setup wizard ran; now serve. Remembered here so that a
+                # failed start retries serving instead of asking again.
+                skip_init = True
+                continue
             break  # clean exit
         except KeyboardInterrupt:
             print("\nburnctl stopped.")
@@ -219,34 +223,6 @@ def cmd_dashboard():
             restart_delay = min(restart_delay * 2, 60)
 
 
-def cleanup_orphan_mcp():
-    """Kill stale mcp_server.py processes left behind by prior Claude Code
-    sessions. Called once at dashboard start. Intentionally blunt: kills
-    every non-self mcp_server.py process. An active Claude Code session
-    will respawn its MCP child on next tool call — no loss, brief blip."""
-    import subprocess
-    import signal
-    try:
-        result = subprocess.run(
-            ["pgrep", "-f", "mcp_server.py"],
-            capture_output=True, text=True, timeout=5,
-        )
-        pids = [p for p in result.stdout.strip().split("\n") if p]
-        current_pid = str(os.getpid())
-        killed = 0
-        for pid in pids:
-            if pid and pid != current_pid:
-                try:
-                    os.kill(int(pid), signal.SIGKILL)
-                    killed += 1
-                except (ProcessLookupError, ValueError):
-                    pass
-        if killed:
-            print(f"[mcp] Cleaned up {killed} orphan MCP process(es)", flush=True)
-    except Exception:
-        pass
-
-
 def _run_dashboard(port=8080, no_browser=False, skip_init=False):
     init_db()
     rows = scan_all()
@@ -266,8 +242,10 @@ def _run_dashboard(port=8080, no_browser=False, skip_init=False):
         print("First run detected. Running setup wizard...", flush=True)
         print("(Skip with: python3 cli.py dashboard --skip-init)", flush=True)
         print(flush=True)
-        cmd_init()
-        return
+        # This process already holds the single-instance lock, so go back to
+        # cmd_dashboard to serve; a second dashboard would be refused.
+        cmd_init(start_dashboard=False)
+        return True
 
     conn.close()
 
@@ -310,8 +288,6 @@ def _run_dashboard(port=8080, no_browser=False, skip_init=False):
     else:
         print(f"  Open http://localhost:{port} in your browser.", flush=True)
     print(flush=True)
-
-    cleanup_orphan_mcp()
 
     start_periodic_scan(interval_seconds=300)
     # v5 clean-arch: no claude.ai polling on startup. The local-JSONL scan
@@ -388,7 +364,7 @@ def _detect_plan_two_tier():
     return None, email
 
 
-def cmd_init():
+def cmd_init(start_dashboard=True):
     """Interactive first-run setup wizard. Skips questions that can be
     auto-detected from ~/.claude/.credentials.json."""
     init_db()
@@ -523,8 +499,10 @@ def cmd_init():
     print(flush=True)
     conn.close()
 
-    # Auto-start dashboard after init
-    cmd_dashboard()
+    # Auto-start dashboard after init. skip_init: the wizard has just run, and
+    # with no sessions scanned yet the first-run check would ask it all again.
+    if start_dashboard:
+        cmd_dashboard(skip_init=True)
 
 
 def cmd_scan():
@@ -554,6 +532,7 @@ def cmd_scan():
 
 def cmd_waste():
     """Run waste-pattern detection standalone and print a summary."""
+    _connect_or_exit().close()  # no usable DB -> stop; init_db() would create one
     init_db()
     conn = get_conn()
     from waste_patterns import detect_all as _detect_waste
@@ -1342,6 +1321,8 @@ def cmd_realstory():
         print("Usage: python3 cli.py realstory --project <name>")
         sys.exit(1)
 
+    from db import cost_text
+    from fix_tracker import all_fixes_with_latest
     init_db()
     conn = get_conn()
     since = int((datetime.now(timezone.utc) - timedelta(days=30)).timestamp())
@@ -1352,7 +1333,7 @@ def cmd_realstory():
         "  SELECT session_id, SUM(cost_usd) AS cost, COUNT(*) AS turns, "
         "         SUM(output_tokens) AS out_tok, SUM(input_tokens) AS in_tok, "
         "         SUM(cache_read_tokens) AS cr, SUM(cache_creation_tokens) AS cw, "
-        "         MIN(timestamp) AS ts "
+        "         MIN(timestamp) AS ts, SUM(cost_usd IS NULL) AS unpriced "
         "  FROM sessions WHERE project = ? AND timestamp >= ? "
         "  GROUP BY session_id"
         ") "
@@ -1360,24 +1341,32 @@ def cmd_realstory():
         "       AVG(cost) AS avg_cost, MAX(cost) AS max_cost, "
         "       AVG(out_tok) AS avg_out, "
         "       SUM(CASE WHEN cw=0 AND turns>10 THEN 1 ELSE 0 END) AS zero_cache, "
-        "       SUM(in_tok) AS in_tok, SUM(cr) AS cr "
+        "       SUM(in_tok) AS in_tok, SUM(cr) AS cr, "
+        "       SUM(turns) AS requests, SUM(unpriced) AS unpriced "
         "FROM s",
         (project, since),
     ).fetchone()
 
     max_session = conn.execute(
         "WITH s AS ("
-        "  SELECT session_id, SUM(cost_usd) AS cost, MIN(timestamp) AS ts "
+        "  SELECT session_id, SUM(cost_usd) AS cost, MIN(timestamp) AS ts, "
+        "         SUM(cost_usd IS NULL) AS unpriced "
         "  FROM sessions WHERE project = ? GROUP BY session_id "
-        ") SELECT session_id, cost, "
+        # Any session of unknown cost might be the real maximum.
+        ") SELECT session_id, cost, (SELECT SUM(unpriced) FROM s) AS unpriced, "
         "         datetime(ts,'unixepoch') AS date "
         "FROM s ORDER BY cost DESC LIMIT 1",
         (project,),
     ).fetchone()
 
     waste_rows = conn.execute(
-        "SELECT pattern_type, COUNT(*) AS n, SUM(token_cost) AS cost "
-        "FROM waste_events WHERE project=? AND detected_at >= ? "
+        # Waste is stored as 0 when its session has no known cost, so ask the
+        # session rows whether that 0 is real.
+        "SELECT pattern_type, COUNT(*) AS n, SUM(token_cost) AS cost, "
+        "       SUM(token_cost IS NULL OR EXISTS ("
+        "         SELECT 1 FROM sessions s WHERE s.session_id = w.session_id "
+        "         AND s.cost_usd IS NULL)) AS unpriced "
+        "FROM waste_events w WHERE project=? AND detected_at >= ? "
         "GROUP BY pattern_type ORDER BY n DESC",
         (project, since),
     ).fetchall()
@@ -1396,6 +1385,9 @@ def cmd_realstory():
         "FROM fixes f WHERE project=? ORDER BY f.created_at DESC",
         (project,),
     ).fetchall()
+    # Status and verdict as Fix Tracker reports them: it withdraws stored
+    # results that compared an unknown cost.
+    checked = {f["id"]: f for f in all_fixes_with_latest(conn)} if fix_rows else {}
     conn.close()
 
     sessions = (totals["sessions"] if totals else 0) or 0
@@ -1418,17 +1410,21 @@ def cmd_realstory():
     print(f"\n  REAL STORY — {project} (last 30 days)")
     print("  " + "=" * 60)
     print(f"  Sessions:          {sessions}")
-    print(f"  Total API-equiv:   ${total_cost:.2f}")
-    print(f"  Avg per session:   ${avg_cost:.2f}")
+    unpriced = totals["unpriced"] or 0
+    print(f"  Total API-equiv:   {cost_text(total_cost, unpriced)}")
+    print(f"  Avg per session:   {cost_text(avg_cost, unpriced)}")
     if max_session:
-        print(f"  Max single session: ${max_session['cost']:.2f} on {max_session['date']}")
+        print(f"  Max single session: {cost_text(max_session['cost'], max_session['unpriced'])} on {max_session['date']}")
     else:
-        print(f"  Max single session: ${max_cost:.2f}")
+        print(f"  Max single session: {cost_text(max_cost, unpriced)}")
+    if unpriced:
+        print(f"  Cost unknown: {unpriced} of {totals['requests']} request(s) could not be "
+              f"priced — not counted as $0")
 
     print("\n  WASTE DETECTED:")
     if waste_rows:
         for r in waste_rows:
-            print(f"    {r['pattern_type']:18} {r['n']:4} events  ${r['cost'] or 0:.2f}")
+            print(f"    {r['pattern_type']:18} {r['n']:4} events  {cost_text(r['cost'], r['unpriced'])}")
     else:
         print("    (no waste events in last 30 days)")
 
@@ -1456,9 +1452,10 @@ def cmd_realstory():
     print("\n  FIXES APPLIED:")
     if fix_rows:
         for r in fix_rows:
-            verdict = r["latest_verdict"] or "unmeasured"
+            fix = checked[r["id"]]
+            verdict = (fix["latest"] or {}).get("verdict") or "unmeasured"
             title = (r["title"] or "")[:50]
-            print(f"    #{r['id']:3} [{r['status']:9}] {r['waste_pattern']:18} verdict:{verdict:18} {title}")
+            print(f"    #{r['id']:3} [{fix['status']:9}] {r['waste_pattern']:18} verdict:{verdict:18} {title}")
     else:
         print("    (no fixes yet)")
     print()
@@ -2000,7 +1997,7 @@ def cmd_fix_start():
     import argparse
     parser = argparse.ArgumentParser(prog="burnctl fix start")
     parser.add_argument("description", help="Description of the fix")
-    parser.add_argument("--project", required=True, help="Project name (LIKE %X% match)")
+    parser.add_argument("--project", required=True, help="Project name (LIKE %%X%% match)")
     args = parser.parse_args(sys.argv[3:])
     from fix_measurement import start_fix
     start_fix(args.description, args.project)

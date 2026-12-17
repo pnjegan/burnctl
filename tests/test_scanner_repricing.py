@@ -73,15 +73,15 @@ class TestCacheTtlSplit(unittest.TestCase):
         An earlier rewrite asserted this against the pricing table instead of
         through compute_cost, and was shown to pass against a tree where the
         defect was fully live -- it had stopped testing a code path at all. It
-        is behavioural again: claude-sonnet-4-5 names a family but is not one of
+        is behavioural again: claude-3-7-sonnet-20250219 names a family but is not one of
         pricing.py's exact ids, so it takes the family table, where a single
         cache_write rate cannot distinguish a 5m write from a 1h one.
         """
         a, sa = scanner.compute_cost("claude-sonnet", 0, 0, 0, M,
-                                     model_raw="claude-sonnet-4-5",
+                                     model_raw="claude-3-7-sonnet-20250219",
                                      cache_5m=M, cache_1h=0)
         b, sb = scanner.compute_cost("claude-sonnet", 0, 0, 0, M,
-                                     model_raw="claude-sonnet-4-5",
+                                     model_raw="claude-3-7-sonnet-20250219",
                                      cache_5m=0, cache_1h=M)
         self.assertEqual(sa, "family-approx")
         self.assertEqual(sb, "family-approx")

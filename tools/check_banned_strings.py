@@ -126,7 +126,9 @@ def _walk_files(root):
 def iter_prod_files(root=None):
     root = Path(root) if root else REPO_DIR
     rels = _git_files(root)
-    if rels is None:
+    # Empty, not only None: installed under an enclosing repo's ignored
+    # node_modules, git succeeds and lists nothing -- zero files is not a pass.
+    if not rels:
         rels = _walk_files(root)
     for rel in rels:
         p = root / rel

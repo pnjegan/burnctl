@@ -6,7 +6,9 @@ Avoids correlation-as-causation by enforcing session count threshold.
 Uses a dedicated table `burnctl_fix_measurements` to avoid colliding with
 the legacy `fix_measurements` table (owned by fix_tracker.py).
 """
-import sqlite3, time, json
+import json, time
+
+from db import get_conn
 
 
 _TABLE = "burnctl_fix_measurements"
@@ -29,8 +31,24 @@ def _ensure_schema(db):
     db.commit()
 
 
-def start_fix(fix_description, project, db_path="data/usage.db"):
-    db = sqlite3.connect(f"file:{db_path}?mode=rw", uri=True)
+def _open_db():
+    """The one burnctl database, or None (after saying so) when there is none.
+
+    get_conn() is the shared resolver: it honours $BURNCTL_DB, never creates a
+    file, and refuses one that is not burnctl's. This module used to open a
+    cwd-relative "data/usage.db" of its own.
+    """
+    db = get_conn()
+    if db is None:
+        print("No burnctl database found.")
+        print("Run `burnctl scan` from your project directory first.")
+    return db
+
+
+def start_fix(fix_description, project):
+    db = _open_db()
+    if db is None:
+        return None
     _ensure_schema(db)
     before = _project_stats(db, project, lookback=20)
     mid = db.execute(
@@ -49,8 +67,10 @@ def start_fix(fix_description, project, db_path="data/usage.db"):
     return mid
 
 
-def check_fix(measurement_id, db_path="data/usage.db"):
-    db = sqlite3.connect(f"file:{db_path}?mode=rw", uri=True)
+def check_fix(measurement_id):
+    db = _open_db()
+    if db is None:
+        return
     _ensure_schema(db)
     row = db.execute(
         f"""

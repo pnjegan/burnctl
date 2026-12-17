@@ -16,8 +16,10 @@ const first = args[0];
 // ── Subcommand pass-through (must run BEFORE --help so `burnctl audit --help` reaches cli.py)
 if (first && !first.startsWith('-') && first !== 'dashboard') {
   checkPython();
-  const { cli, cwd } = getCliPath();
-  const proc = spawn('python3', [cli, ...args], { stdio: 'inherit', cwd });
+  // No cwd here: cli.py must run in the user's directory, because `fix apply`
+  // edits the CLAUDE.md there and `fix-rules` saves its output there.
+  const { cli } = getCliPath();
+  const proc = spawn('python3', [cli, ...args], { stdio: 'inherit' });
   proc.on('exit', code => process.exit(code == null ? 0 : code));
   process.on('SIGINT', () => { try { proc.kill('SIGINT'); } catch {} process.exit(130); });
   process.on('SIGTERM', () => { try { proc.kill('SIGTERM'); } catch {} process.exit(143); });

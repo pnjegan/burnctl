@@ -82,16 +82,16 @@ class UnpriceableIsUnknown(unittest.TestCase):
     def test_a_real_model_outside_the_exact_table_keeps_its_money(self):
         """The correction to the first version of this fix.
 
-        claude-sonnet-4-5, claude-opus-4-1 and claude-3-5-sonnet-* are real,
-        shipping models that simply are not among pricing.py's 13 exact ids.
+        claude-3-7-sonnet-*, claude-3-opus-* and claude-3-5-sonnet-* are real
+        models that simply are not among pricing.py's exact ids.
         The first fix returned None for them, and their real money left every
         total -- worse than the bug it replaced, because pricing.legacy_drift()
         records that the legacy sonnet rate is "exactly right on
         input/output/cache_read". A family NAMED in the string is evidence; the
         family table is a labelled approximation of it.
         """
-        for raw, expected in (("claude-sonnet-4-5", 3.00),
-                              ("claude-opus-4-1", 15.00),
+        for raw, expected in (("claude-3-7-sonnet-20250219", 3.00),
+                              ("claude-3-opus-20240229", 15.00),
                               ("claude-3-5-sonnet-20241022", 3.00),
                               ("claude-haiku-3-5", 0.25)):
             with self.subTest(model_raw=raw):
