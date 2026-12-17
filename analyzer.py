@@ -790,9 +790,15 @@ def subagent_intelligence(conn, account="all"):
     # against 679 while attributing all 11 agents' $65.54 to that one figure.
     #
     # max_output_tokens stays a MAX: a peak across agents is still a peak.
-    # prompt_quality takes the WORST verdict, not the alphabetical one --
-    # MAX() over {'scoped','balanced','unbounded','unknown'} returns 'unknown'
-    # whenever any agent lacks a prompt, hiding a genuinely unbounded sibling.
+    # prompt_quality takes the WORST verdict, not the alphabetical one. Two real
+    # failures, neither involving NULL -- SQLite's MAX() IGNORES NULLs, so a NULL
+    # sibling never masked anything (an earlier comment here said it did):
+    #   * the literal string 'unknown', which compute_prompt_quality_for_session
+    #     returns for a missing prompt, sorts ABOVE 'unbounded', so one
+    #     prompt-less agent hid a genuinely unbounded sibling;
+    #   * 'scoped' sorts above 'balanced', inverting those two outright.
+    # On current data only the inversion is live (no 'unknown' values stored):
+    # it reclassifies one session scoped -> balanced.
     rows = conn.execute(
         "WITH per_transcript AS ("
         "  SELECT session_id, project, source_path, "

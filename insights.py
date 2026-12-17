@@ -629,9 +629,10 @@ def generate_insights(conn=None):
         from scanner import extract_subagent_prompt, score_prompt_quality
         rows = conn.execute(
             # pq is the WORST verdict across the session's sub-agents, not the
-            # alphabetical MAX: over {'scoped','balanced','unbounded','unknown'}
-            # MAX() returns 'unknown' whenever any agent lacks a prompt, which
-            # hid every genuinely unbounded sibling behind one unknown one. The
+            # alphabetical MAX. NULL was never the problem -- SQLite's MAX()
+            # ignores NULLs. The real inversions: the literal 'unknown' sorts
+            # above 'unbounded', so one prompt-less agent hid a genuinely
+            # unbounded sibling; and 'scoped' sorts above 'balanced'. The
             # rule below keys on pq='unbounded', so it simply never fired for a
             # mixed session. The worst-ranked agent supplies source_path, via the
             # rank||path min-by trick, so the finding names the transcript it is

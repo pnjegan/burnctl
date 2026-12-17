@@ -230,7 +230,11 @@ class GuardInvariant(_Sandbox):
         """Prove the guard is not tautological.
 
         On the ordinary fixture the violating condition is structurally
-        unreachable -- no scanner path writes is_subagent, and the two rows
+        unreachable -- is_subagent is set once per row at INSERT
+        (db.insert_session, from scanner.py's per-file value) and the only
+        UPDATE of it, cli.py's reconcile path, is already qualified by
+        source_path; so no path can make two rows of one transcript disagree,
+        and the two rows
         already differ by source_path -- so a green guard there proves nothing.
         Here a violating pair is inserted deliberately: the guard MUST go red,
         otherwise it is decoration.
