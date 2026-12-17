@@ -31,8 +31,8 @@ SOURCE = (
     "(19,848 1h-cache tokens on haiku = $0.039696 of a $0.04004 bill, "
     "2026-09-27) come from a sibling internal rate table, which is the "
     "better-sourced of the two tables this file reconciles. "
-    "claude-fable-5-2 and the regional Bedrock premium were read later, on "
-    "2026-12-17, from "
+    "The entries marked 2026-12-17 in PRICES and the regional Bedrock premium "
+    "were read that day from "
     "https://platform.claude.com/docs/en/about-claude/pricing.md"
 )
 
@@ -60,6 +60,26 @@ PRICES = {
     "claude-sonnet-4-6": {"input": 3.00,  "output": 15.00},
     "claude-haiku-5-5":  {"input": 0.10,  "output": 0.50},
     "claude-haiku-4-5":  {"input": 1.00,  "output": 5.00},
+
+    # The rest of the models on that page, fetched 2026-12-17 from the same URL.
+    # USD per MTok, as printed:
+    #               input   5m write  1h write  cache read  output
+    #   Mythos 5.2  $8      $10       $16       $0.20       $40
+    #   Mythos 5    $10     $12.50    $20       $1          $50
+    #   Opus 4.5    $5      $6.25     $10       $0.50       $25
+    #   Opus 4.1    $15     $18.75    $30       $1.50       $75
+    #   Opus 4      $15     $18.75    $30       $1.50       $75
+    #   Sonnet 4.5  $3      $3.75     $6        $0.30       $15
+    #   Sonnet 4    $3      $3.75     $6        $0.30       $15
+    # The page marks Opus 4.1, Opus 4, Sonnet 4.5 and Sonnet 4 as retired except
+    # on partner clouds. They stay listed because old transcripts name them too.
+    "claude-mythos-5-2": {"input": 8.00,  "output": 40.00},
+    "claude-mythos-5":   {"input": 10.00, "output": 50.00},
+    "claude-opus-4-5":   {"input": 5.00,  "output": 25.00},
+    "claude-opus-4-1":   {"input": 15.00, "output": 75.00},
+    "claude-opus-4":     {"input": 15.00, "output": 75.00},
+    "claude-sonnet-4-5": {"input": 3.00,  "output": 15.00},
+    "claude-sonnet-4":   {"input": 3.00,  "output": 15.00},
 }
 
 # Cache-read rates that are published per model rather than as a multiple of
@@ -69,6 +89,7 @@ PRICES = {
 # A flat-multiplier table applies 0.10x unconditionally and inherits that error.
 CACHE_READ = {
     "claude-fable-5-2":  0.20,
+    "claude-mythos-5-2": 0.20,
     "claude-opus-5-5":   0.20,
     "claude-sonnet-5-5": 0.20,
     "claude-fable-5-1":  0.25,
@@ -133,9 +154,9 @@ LEGACY_CACHE_WRITE_IS_TTL_BLIND = True
 
 
 # Regional Bedrock endpoints cost 10 percent more than global ones for Claude
-# 4.5 and later, which is every model in PRICES. Same page and date as Fable 5.2
-# above, section "Cloud platform pricing". The prefixes are the ones Anthropic
-# documents, at
+# 4.5 and later; _NO_REGIONAL_PREMIUM lists the older models in PRICES. Same page
+# and date as Fable 5.2 above, section "Cloud platform pricing". The prefixes are
+# the ones Anthropic documents, at
 # https://platform.claude.com/docs/en/build-with-claude/claude-on-amazon-bedrock-legacy
 # An undocumented prefix is refused: us-gov, for one, has no such premium.
 #
@@ -144,6 +165,7 @@ LEGACY_CACHE_WRITE_IS_TTL_BLIND = True
 # those get the global rate, which is 10 percent low if the call was regional.
 REGIONAL_PREMIUM = 1.10
 _REGIONAL_PREFIXES = ("us", "eu", "jp", "au")
+_NO_REGIONAL_PREMIUM = ("claude-opus-4-1", "claude-opus-4", "claude-sonnet-4")
 
 # [region.]anthropic.ID[-YYYYMMDD][-vN[:N]]  Bedrock
 # ID[@YYYYMMDD]                              Vertex
@@ -164,8 +186,9 @@ def _parse_model(model):
         return None, None
     if match["version"] and not match["bedrock"]:
         return None, None
-    regional = match["region"] in _REGIONAL_PREFIXES
-    return match["id"], REGIONAL_PREMIUM if regional else 1.0
+    premium = (match["region"] in _REGIONAL_PREFIXES
+               and match["id"] not in _NO_REGIONAL_PREMIUM)
+    return match["id"], REGIONAL_PREMIUM if premium else 1.0
 
 
 def normalise_model(model):

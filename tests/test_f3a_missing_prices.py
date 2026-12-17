@@ -53,6 +53,44 @@ class FableFiveTwoIsPriced(unittest.TestCase):
         self.assertIn("2026-12-17", pricing.SOURCE)
 
 
+class EveryModelOnThePricingPageIsListed(unittest.TestCase):
+    """The models pricing.py lacked on 2026-12-17, figures as printed there.
+
+    USD per MTok: input, 5m write, 1h write, cache read, output.
+    """
+
+    ADDED = {
+        "claude-mythos-5-2": (8.00, 10.00, 16.00, 0.20, 40.00),
+        "claude-mythos-5":   (10.00, 12.50, 20.00, 1.00, 50.00),
+        "claude-opus-4-5":   (5.00, 6.25, 10.00, 0.50, 25.00),
+        "claude-opus-4-1":   (15.00, 18.75, 30.00, 1.50, 75.00),
+        "claude-opus-4":     (15.00, 18.75, 30.00, 1.50, 75.00),
+        "claude-sonnet-4-5": (3.00, 3.75, 6.00, 0.30, 15.00),
+        "claude-sonnet-4":   (3.00, 3.75, 6.00, 0.30, 15.00),
+    }
+    FIELDS = ("input", "cache_5m", "cache_1h", "cache_read", "output")
+
+    def check(self, table):
+        for model, rates in table.items():
+            for field, usd in zip(self.FIELDS, rates):
+                with self.subTest(model=model, field=field):
+                    self.assertAlmostEqual(
+                        pricing.cost_of(model, {field: M}) or -1, usd, places=6)
+
+    def test_added_models(self):
+        self.check(self.ADDED)
+
+    def test_dated_ids_reach_them(self):
+        for raw, want in (
+                ("claude-opus-4-5-20251101", "claude-opus-4-5"),
+                ("claude-opus-4-1-20250805", "claude-opus-4-1"),
+                ("claude-opus-4-20250514", "claude-opus-4"),
+                ("claude-sonnet-4-5-20250929", "claude-sonnet-4-5"),
+                ("claude-sonnet-4@20250514", "claude-sonnet-4")):
+            with self.subTest(raw=raw):
+                self.assertEqual(pricing.normalise_model(raw), want)
+
+
 class ProviderSpellingsReachTheExactTable(unittest.TestCase):
     SPELLINGS = {
         # Bedrock ids exactly as Anthropic's docs list them.
@@ -86,7 +124,7 @@ class ProviderSpellingsReachTheExactTable(unittest.TestCase):
                     "us.us.anthropic.claude-opus-5",
                     "claude-opus-5-v1:0", "claude-opus-5@latest",
                     "xclaude-opus-5", "claude-opus-5x", "claude-opus",
-                    "us.anthropic.claude-opus-4-1-20250805-v1:0"):
+                    "us.anthropic.claude-3-opus-20240229-v1:0"):
             with self.subTest(raw=raw):
                 self.assertIsNone(pricing.normalise_model(raw))
                 self.assertIsNone(pricing.cost_of(raw, {"input": M}))
@@ -105,6 +143,19 @@ class RegionalBedrockPremium(unittest.TestCase):
                     self.assertAlmostEqual(
                         pricing.cost_of(region + ".anthropic.claude-opus-5",
                                         {field: M}) or -1, usd, places=6)
+
+    def test_models_before_4_5_have_no_premium(self):
+        """The page starts the premium at Sonnet 4.5, Haiku 4.5 and Opus 4.5."""
+        for raw, usd in (
+                ("us.anthropic.claude-opus-4-1-20250805-v1:0", 15.00),
+                ("us.anthropic.claude-opus-4-20250514-v1:0", 15.00),
+                ("us.anthropic.claude-sonnet-4-20250514-v1:0", 3.00),
+                ("us.anthropic.claude-opus-4-5-20251101-v1:0", 5.50),
+                ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", 3.30),
+                ("us.anthropic.claude-haiku-4-5-20251001-v1:0", 1.10)):
+            with self.subTest(raw=raw):
+                self.assertAlmostEqual(
+                    pricing.cost_of(raw, {"input": M}) or -1, usd, places=6)
 
     def test_global_bare_and_first_party_do_not(self):
         for raw in ("global.anthropic.claude-opus-5",
