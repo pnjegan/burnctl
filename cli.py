@@ -1343,6 +1343,7 @@ def cmd_realstory():
         print("Usage: python3 cli.py realstory --project <name>")
         sys.exit(1)
 
+    from db import cost_text
     init_db()
     conn = get_conn()
     since = int((datetime.now(timezone.utc) - timedelta(days=30)).timestamp())
@@ -1353,7 +1354,7 @@ def cmd_realstory():
         "  SELECT session_id, SUM(cost_usd) AS cost, COUNT(*) AS turns, "
         "         SUM(output_tokens) AS out_tok, SUM(input_tokens) AS in_tok, "
         "         SUM(cache_read_tokens) AS cr, SUM(cache_creation_tokens) AS cw, "
-        "         MIN(timestamp) AS ts "
+        "         MIN(timestamp) AS ts, SUM(cost_usd IS NULL) AS unpriced "
         "  FROM sessions WHERE project = ? AND timestamp >= ? "
         "  GROUP BY session_id"
         ") "
@@ -1361,24 +1362,31 @@ def cmd_realstory():
         "       AVG(cost) AS avg_cost, MAX(cost) AS max_cost, "
         "       AVG(out_tok) AS avg_out, "
         "       SUM(CASE WHEN cw=0 AND turns>10 THEN 1 ELSE 0 END) AS zero_cache, "
-        "       SUM(in_tok) AS in_tok, SUM(cr) AS cr "
+        "       SUM(in_tok) AS in_tok, SUM(cr) AS cr, "
+        "       SUM(turns) AS requests, SUM(unpriced) AS unpriced "
         "FROM s",
         (project, since),
     ).fetchone()
 
     max_session = conn.execute(
         "WITH s AS ("
-        "  SELECT session_id, SUM(cost_usd) AS cost, MIN(timestamp) AS ts "
+        "  SELECT session_id, SUM(cost_usd) AS cost, MIN(timestamp) AS ts, "
+        "         SUM(cost_usd IS NULL) AS unpriced "
         "  FROM sessions WHERE project = ? GROUP BY session_id "
-        ") SELECT session_id, cost, "
+        ") SELECT session_id, cost, unpriced, "
         "         datetime(ts,'unixepoch') AS date "
         "FROM s ORDER BY cost DESC LIMIT 1",
         (project,),
     ).fetchone()
 
     waste_rows = conn.execute(
-        "SELECT pattern_type, COUNT(*) AS n, SUM(token_cost) AS cost "
-        "FROM waste_events WHERE project=? AND detected_at >= ? "
+        # Waste is stored as 0 when its session has no known cost, so ask the
+        # session rows whether that 0 is real.
+        "SELECT pattern_type, COUNT(*) AS n, SUM(token_cost) AS cost, "
+        "       SUM(token_cost IS NULL OR EXISTS ("
+        "         SELECT 1 FROM sessions s WHERE s.session_id = w.session_id "
+        "         AND s.cost_usd IS NULL)) AS unpriced "
+        "FROM waste_events w WHERE project=? AND detected_at >= ? "
         "GROUP BY pattern_type ORDER BY n DESC",
         (project, since),
     ).fetchall()
@@ -1419,17 +1427,21 @@ def cmd_realstory():
     print(f"\n  REAL STORY — {project} (last 30 days)")
     print("  " + "=" * 60)
     print(f"  Sessions:          {sessions}")
-    print(f"  Total API-equiv:   ${total_cost:.2f}")
-    print(f"  Avg per session:   ${avg_cost:.2f}")
+    unpriced = totals["unpriced"] or 0
+    print(f"  Total API-equiv:   {cost_text(total_cost, unpriced)}")
+    print(f"  Avg per session:   {cost_text(avg_cost, unpriced)}")
     if max_session:
-        print(f"  Max single session: ${max_session['cost']:.2f} on {max_session['date']}")
+        print(f"  Max single session: {cost_text(max_session['cost'], max_session['unpriced'])} on {max_session['date']}")
     else:
-        print(f"  Max single session: ${max_cost:.2f}")
+        print(f"  Max single session: {cost_text(max_cost, unpriced)}")
+    if unpriced:
+        print(f"  Cost unknown: {unpriced} of {totals['requests']} request(s) could not be "
+              f"priced — not counted as $0")
 
     print("\n  WASTE DETECTED:")
     if waste_rows:
         for r in waste_rows:
-            print(f"    {r['pattern_type']:18} {r['n']:4} events  ${r['cost'] or 0:.2f}")
+            print(f"    {r['pattern_type']:18} {r['n']:4} events  {cost_text(r['cost'], r['unpriced'])}")
     else:
         print("    (no waste events in last 30 days)")
 
