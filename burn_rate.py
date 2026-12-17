@@ -39,6 +39,12 @@ def _open_or_raise(resolved):
     except sqlite3.DatabaseError as e:
         conn.close()
         raise UnusableDatabase(resolved, e) from e
+    # A 0-byte file passes the catalogue read above -- it is a valid EMPTY
+    # SQLite database. Without this, statusline reported "$0/hr | Loop: ✓" off a
+    # database with no tables at all: a fabricated reading on the one surface a
+    # user watches continuously. Same choke point, same wording as db.get_conn.
+    from db import require_burnctl_schema
+    require_burnctl_schema(conn, resolved)
     return conn
 
 

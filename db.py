@@ -55,6 +55,102 @@ def _is_regular_file(path):
         return False
 
 
+_IDENTIFYING_TABLE = "sessions"
+
+# The wording for a file that IS SQLite but is not one of ours. Distinct from a
+# corrupt file's reason (which comes from sqlite3), so a reader can tell "this
+# is rubble" from "this is somebody else's database, or a placeholder".
+_NOT_A_BURNCTL_DB = (
+    "file is an empty or non-burnctl SQLite database (no %s table)"
+    % _IDENTIFYING_TABLE)
+
+
+def _has_identifying_table(conn):
+    """True iff this connection's database carries burnctl's own table."""
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
+            (_IDENTIFYING_TABLE,)).fetchone()
+    except sqlite3.DatabaseError:
+        return False
+    return bool(row and row[0])
+
+
+def _is_empty_sqlite_db(path):
+    """True ONLY for a file that is a valid SQLite database holding NOTHING.
+
+    This is the single case rung 2 must pass over, and the reason it is drawn
+    this narrowly matters:
+
+      * EMPTY (valid SQLite, zero schema objects) -- a placeholder. It carries
+        no data, so skipping it cannot lose anything, and adopting it masked the
+        user's real database entirely. Measured 2026-12-16: a read-only audit,
+        under written instruction not to write to any database, ran one
+        reporting command from inside the repository and initialized a 26-table
+        schema into the 0-byte data/usage.db shipped there.
+
+      * CORRUPT / not SQLite at all -- NOT skipped, deliberately. It may be a
+        damaged real database. Selecting it anyway is what lets the existing
+        UnusableDatabase machinery NAME it; falling through would quietly answer
+        from a different database and hide the damage.
+
+      * POPULATED, or unreadable, or anything else -- also not skipped, so rung
+        2's compatibility guarantee is untouched.
+
+    Opened read-only, so this can never CREATE OR ALTER THE DATABASE ITSELF.
+
+    KNOWN LIMIT, measured not assumed: opening a WAL-mode database read-only
+    makes SQLite create its -shm and -wal side files, and read-only is not
+    enough to prevent that. A valid-but-empty WAL-mode file therefore gains two
+    side files beside it, even though this correctly skips it. The database is
+    untouched and the side files carry its 0600 permissions; only the 0-byte
+    case, which is the trap this exists for, avoids the open entirely.
+
+    Do NOT "fix" that with immutable=1. Measured: against a real database whose
+    schema sits in an un-checkpointed WAL, mode=ro reports 1 schema object and
+    mode=ro&immutable=1 reports 0 -- so immutable=1 would make this skip a
+    POPULATED database, which is precisely the data-masking failure the
+    predicate exists to prevent. nolock=1 cannot open a WAL database at all.
+    """
+    # A 0-byte file is empty by definition -- no open, so the common case (the
+    # placeholder this exists to skip) creates nothing whatsoever.
+    try:
+        if os.path.getsize(path) == 0:
+            return True
+    except OSError:
+        return False
+    # Percent-encode: a '?' or '#' in the path would otherwise be parsed as the
+    # URI's query or fragment, and SQLite would open a DIFFERENT file -- which,
+    # being absent, reads as "empty" and would make this skip a real database.
+    # surrogateescape, not strict: an undecodable byte in the install path would
+    # otherwise raise UnicodeEncodeError out of this module AT IMPORT TIME, in
+    # the one module whose purpose is that no raw traceback escapes.
+    from urllib.parse import quote
+    try:
+        conn = sqlite3.connect(
+            "file:%s?mode=ro" % quote(path, errors="surrogateescape"), uri=True)
+    except (sqlite3.Error, UnicodeError, ValueError):
+        return False          # cannot even open it -- not our "empty" case
+    try:
+        row = conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+    except sqlite3.DatabaseError:
+        return False          # corrupt, not empty -- let rung 2 report it
+    finally:
+        conn.close()
+    return bool(row) and row[0] == 0
+
+
+def _explicit_db_path():
+    """$BURNCTL_DB, expanded, or None when it is unset or blank.
+
+    Deliberately does NOT validate: _default_db_path() owns the absolute-path
+    rule and raises there, at import, once. Re-raising from here would turn
+    every later resolution into a second chance to explode.
+    """
+    env = (os.environ.get("BURNCTL_DB") or "").strip()
+    return os.path.expanduser(env) if env else None
+
+
 def _default_db_path():
     """Where THIS install keeps its database. Reads stay compatible; creates
     stay out of the package.
@@ -79,18 +175,22 @@ def _default_db_path():
 
       1. $BURNCTL_DB -- an operator or a sandbox saying so explicitly wins over
          any inference.
-      2. An existing package-local data/usage.db. Every install predating this
-         function keeps its data there, the maintainer's live 81 MB file among
-         them. Honouring an existing file is what makes this change incapable of
+      2. An existing package-local data/usage.db that is not an EMPTY
+         placeholder. Every install predating this function keeps
+         its data there, the maintainer's live 8.8 MB file among them. Honouring
+         an existing POPULATED file is what makes this change incapable of
          losing anybody's data: nothing is moved, nothing is migrated, and a
-         populated install resolves exactly where it did before.
+         populated install resolves exactly where it did before. The ONLY case
+         no longer honoured is an empty placeholder, which carries no data to
+         lose and used to mask the real database entirely. A CORRUPT file is
+         still selected here, so it gets named rather than silently bypassed.
       3. ~/.burnctl/data/usage.db for everyone else -- already this module's
          second known layout, so a new install lands on an established path
          rather than an invented one.
     """
     env = (os.environ.get("BURNCTL_DB") or "").strip()
     if env:
-        expanded = os.path.expanduser(env)
+        expanded = _explicit_db_path()
         if not os.path.isabs(expanded):
             # os.path.abspath() would anchor it to the cwd, so one BURNCTL_DB
             # would name a different database from each directory -- exactly the
@@ -101,7 +201,7 @@ def _default_db_path():
             raise ValueError(
                 f"BURNCTL_DB must be an absolute path, got {env!r}")
         return expanded
-    if _is_regular_file(_PKG_DB_PATH):
+    if _is_regular_file(_PKG_DB_PATH) and not _is_empty_sqlite_db(_PKG_DB_PATH):
         return _PKG_DB_PATH
     return _USER_DB_PATH
 
@@ -135,6 +235,54 @@ def unusable_db_message(exc):
     """THE single user-facing wording for an unusable DB. One wording, one
     place: cli.py, burn_rate.py and the backup path all print this."""
     return f"  burnctl: cannot open database at {exc.path}: {exc.reason}"
+
+
+def _reject_schema_less_before_opening(path):
+    """Raise UnusableDatabase for a schema-less file WITHOUT writing to it.
+
+    _open_or_create runs `PRAGMA journal_mode=WAL`, and on an empty database that
+    pragma WRITES a header -- measured 2026-12-16: a read-only `stats` against an
+    explicitly named 0-byte file took it from 0 to 4,096 bytes before the schema
+    check could reject it. A read command must not modify a database it is about
+    to refuse, so the question is asked read-only and asked FIRST.
+
+    A corrupt or unopenable file is deliberately left to _open_or_create, so its
+    existing wording (the reason string sqlite3 supplies) is unchanged.
+    """
+    from urllib.parse import quote
+    try:
+        conn = sqlite3.connect(
+            "file:%s?mode=ro" % quote(path, errors="surrogateescape"), uri=True)
+    except (sqlite3.Error, UnicodeError, ValueError):
+        return
+    try:
+        if _has_identifying_table(conn):
+            return
+        try:
+            conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        except sqlite3.DatabaseError:
+            return        # corrupt, not schema-less -- not this function's call
+    finally:
+        conn.close()
+    raise UnusableDatabase(path, _NOT_A_BURNCTL_DB)
+
+
+def require_burnctl_schema(conn, path):
+    """Reject an openable-but-schema-less database on a READ path.
+
+    _validate_or_raise proves a file is SQLite by reading sqlite_master, which a
+    0-byte file passes -- so "openable but schema-less" fell between "fine" and
+    "corrupt". brief raised a raw `no such table: sessions` and stats a raw
+    `no such table: accounts`, while statusline printed a confident $0/hr with a
+    tick. One state, one wording, decided here.
+
+    Deliberately NOT inside _validate_or_raise: init_db() opens a brand-new
+    empty database and then creates the schema, which is legitimate. Only the
+    read paths (get_conn, burn_rate's opener) call this.
+    """
+    if not _has_identifying_table(conn):
+        conn.close()
+        raise UnusableDatabase(path, _NOT_A_BURNCTL_DB)
 
 
 def _lock_db_file(path=None):
@@ -207,7 +355,46 @@ def resolved_db_path():
     SINGLE SOURCE of the resolution ORDER. get_conn() consumes this rather than
     duplicating the candidate list, so any path-integrity proof (e.g. the A11
     identical-DB-path obligation) validates the exact order the real code opens.
+
+    $BURNCTL_DB gets NO second candidate. This loop used to run for it too, so
+    an override naming a file that does not exist fell through to
+    _USER_DB_PATH, and every read command answered from ~/.burnctl's database --
+    one the operator had not named and was not told about. Measured 2026-12-16,
+    same command and same missing override, the only variable being whether a
+    HOME database existed: present -> "Personal (Max) (MAX $100.0/mo)";
+    absent -> "No burnctl data yet". An operator who names a database now gets
+    THAT database or none, never a different one.
+
+    WHAT THIS DOES NOT DO, measured, so the guarantee is not read as wider than
+    it is: a MISSING override is not NAMED. Returning None puts the read
+    commands on their existing no-database wording, which says "No burnctl data
+    yet. Run `burnctl scan`" and never prints the path. So `BURNCTL_DB=/srv/usage.bd`
+    (a typo for .bd/.db) reports no data, and `scan` then creates a second
+    368,640-byte database AT THE TYPO PATH, splitting the operator's data across
+    two files with nothing naming either. `backup` already does this properly
+    ("source DB missing at <path>"), which makes the inconsistency sharper.
+    Naming it from the read path needs either new shared wording in
+    _DB_NOT_FOUND_ERR or raising instead of returning None, and both change the
+    contract of all 31 DB-backed commands -- wider than this resolver, so it is
+    recorded rather than taken.
+
+    Creation is unaffected and must stay that way: init_db() targets DB_PATH, so
+    a command authorised to create still creates exactly where $BURNCTL_DB says,
+    including a path that does not exist yet.
+
+    The rule is keyed on DB_PATH actually BEING the override, not merely on the
+    variable being set, so the tests that monkey-patch db.DB_PATH keep resolving
+    against the path they patched in. The cost of that gate, accepted knowingly:
+    when DB_PATH is reassigned after import, or $BURNCTL_DB is changed after
+    import, the no-fallback rule does not apply and the old two-candidate loop
+    runs. A test whose fixture DB silently failed to be created therefore reads
+    the real database instead of failing. That is pre-existing behaviour, the
+    exposure is test-only, and closing it would break the twenty-odd test files
+    that reassign db.DB_PATH.
     """
+    explicit = _explicit_db_path()
+    if explicit is not None and DB_PATH == explicit:
+        return explicit if os.path.exists(explicit) else None
     for path in (DB_PATH, _USER_DB_PATH):
         if os.path.exists(path):
             return path
@@ -236,7 +423,10 @@ def get_conn():
     """
     path = resolved_db_path()
     if path is not None:
-        return _open_or_create(path)
+        _reject_schema_less_before_opening(path)
+        conn = _open_or_create(path)
+        require_burnctl_schema(conn, path)
+        return conn
     return None
 
 
