@@ -212,6 +212,68 @@ class FixComparison(DisposableDB):
                     self.assertNotIn("$0.00", out)
                     self.assertNotIn("IMPROVING", out)
 
+    def test_measurements_stored_before_this_fix_are_not_shown_as_savings(self):
+        # What the old code left behind: an unknown "after" read as free, so
+        # the fix was stored as improving and promoted to confirmed.
+        for unknown_side, (before, after) in (
+                ("after", ([1.0] * 10, [None] * 10)),
+                ("before", ([0.5] * 5 + [None] * 5, [0.1] * 10))):
+            with self.subTest(unknown=unknown_side):
+                self.clear()
+                fid = self.store_old_measurement(before, after)
+                fix = fix_tracker.fix_with_latest(self.conn, fid)
+                listed = [f for f in fix_tracker.all_fixes_with_latest(self.conn)
+                          if f["id"] == fid][0]
+                for shown in (fix, listed):
+                    self.assertEqual(shown["status"], "measuring")
+                    self.assertEqual(shown["latest"]["verdict"], "cannot_compare")
+                    self.assertIsNone(
+                        shown["latest"]["delta"]["api_equivalent_savings_monthly"])
+                card = fix_tracker.build_share_card(
+                    db.get_fix(self.conn, fid),
+                    db.get_latest_fix_measurement(self.conn, fid))
+                self.assertIn("cannot compare", card)
+                self.assertNotIn("savings", card)
+                self.assertNotIn("$0.00", self.cli("fixes"))
+                story = self.cli("realstory", "--project", PROJECT)
+                self.assertIn("verdict:cannot_compare", story)
+                self.assertNotIn("improving", story)
+                self.assertNotIn("confirmed", story)
+
+    def test_old_measurements_of_known_costs_are_left_alone(self):
+        fid = self.store_old_measurement([1.0] * 10, [0.25] * 10)
+        fix = fix_tracker.fix_with_latest(self.conn, fid)
+        self.assertEqual((fix["status"], fix["latest"]["verdict"]),
+                         ("confirmed", "improving"))
+        self.assertIn("$1.00 → $0.25 (-75%)", self.cli("fixes"))
+        self.assertIn("Monthly savings: ~$", fix_tracker.build_share_card(
+            db.get_fix(self.conn, fid),
+            db.get_latest_fix_measurement(self.conn, fid)))
+
+    def store_old_measurement(self, before, after):
+        self.conn.execute("DELETE FROM fixes")
+        fid = self.make_fix(before, after)
+        baseline = json.loads(db.get_fix(self.conn, fid)["baseline_json"])
+        metrics = fix_tracker.capture_baseline(
+            self.conn, PROJECT, since_override=self.now - self.FIX_AGE)
+        for snap in (baseline, metrics):
+            snap.pop("unpriced_rows", None)
+
+        def change(key):
+            b, a = baseline[key], metrics[key]
+            return {"before": b, "after": a,
+                    "pct_change": fix_tracker._pct_change(b, a)}
+        delta = {"plan_type": "api", "days_elapsed": 9,
+                 "cost_usd": change("cost_usd"),
+                 "avg_cost_per_session": change("avg_cost_per_session"),
+                 "waste_events": {"before": 0, "after": 0, "pct_change": 0},
+                 "api_equivalent_savings_monthly": 10.0}
+        db.insert_fix_measurement(self.conn, fid, metrics, delta, "improving")
+        self.conn.execute("UPDATE fixes SET status='confirmed', baseline_json=? "
+                          "WHERE id=?", (json.dumps(baseline), fid))
+        self.conn.commit()
+        return fid
+
     def test_scoreboard_says_cannot_compare(self):
         fid = self.make_fix([1.0] * 10, [None] * 10)
         fix_tracker.measure_fix(self.conn, fid)
@@ -324,6 +386,11 @@ class Realstory(DisposableDB):
         out = self.story()
         self.assertIn("Total API-equiv:   $3.00?", out)
         self.assertIn("2 of 4 request(s)", out)
+
+    def test_max_session_is_marked_when_another_session_is_unknown(self):
+        self.add(None, DAY, session="a", n=5)
+        self.add(0.5, DAY, session="b")
+        self.assertIn("Max single session: $0.50? on ", self.story())
 
     def test_fully_priced_output_has_no_unknown_marks(self):
         self.add(1.5, DAY, session="b", n=2)

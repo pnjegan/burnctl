@@ -152,6 +152,41 @@ def _unpriced_rows(conn, snapshot, project, since):
     ).fetchone()[0]
 
 
+def _unpriced_counts(conn, fix, baseline, current):
+    """(before, after) requests of unknown cost, for one fix's comparison."""
+    window = max(baseline.get("days_window", 7), 1) * 86400
+    return (
+        _unpriced_rows(conn, baseline, fix["project"],
+                       (baseline.get("captured_at") or 0) - window),
+        _unpriced_rows(conn, current, fix["project"], fix["created_at"] or 0),
+    )
+
+
+def _recheck_stored(conn, fix, baseline, measurement):
+    """Withdraw a stored result that compared an unknown cost. In memory only.
+
+    Measurements stored before `unpriced_rows` existed may hold a saving that
+    was really missing spend. They are not re-measured on their own: a
+    confirmed fix is skipped by every automatic path. Returns True if withdrawn.
+    """
+    delta = measurement["delta"]
+    if "unpriced_rows" in delta:
+        return False
+    before, after = _unpriced_counts(conn, fix, baseline,
+                                     measurement["metrics"])
+    if not (before or after):
+        return False
+    delta["unpriced_rows"] = {"before": before, "after": after}
+    for key in ("cost_usd", "avg_cost_per_session"):
+        old = delta.get(key) or {}
+        delta[key] = {"before": None if before else old.get("before"),
+                      "after": None if after else old.get("after"),
+                      "pct_change": None}
+    delta["api_equivalent_savings_monthly"] = None
+    measurement["verdict"] = CANNOT_COMPARE
+    return True
+
+
 # ─── Plan lookup ─────────────────────────────────────────────────
 
 def get_project_plan_info(conn, project):
@@ -489,11 +524,8 @@ def compute_delta(conn, fix_id, current=None):
 
     # Costs that leave out an unpriced request cannot be compared: the missing
     # spend would read as a drop, i.e. as a saving.
-    unpriced_before = _unpriced_rows(
-        conn, baseline, project,
-        (baseline.get("captured_at") or 0) - baseline_window * 86400)
-    unpriced_after = _unpriced_rows(
-        conn, current, project, fix["created_at"] or 0)
+    unpriced_before, unpriced_after = _unpriced_counts(
+        conn, fix, baseline, current)
     cost_unknown = bool(unpriced_before or unpriced_after)
     if cost_unknown:
         api_equivalent_savings_monthly = None
@@ -729,6 +761,15 @@ def build_share_card(fix, latest_measurement):
     delta = json.loads(latest_measurement.get("delta_json") or "{}")
     current_metrics = json.loads(latest_measurement.get("metrics_json") or "{}")
     days = delta.get("days_elapsed", 0)
+    if "unpriced_rows" not in delta:
+        # Stored by an older version, and callers pass no connection.
+        conn = get_conn()
+        if conn is not None:
+            try:
+                _recheck_stored(conn, fix, baseline,
+                                {"delta": delta, "metrics": current_metrics})
+            finally:
+                conn.close()
 
     # UX-3: pattern-scoped before/after replaces project-total waste line.
     # If pattern data isn't available (null waste_pattern, missing metrics),
@@ -806,8 +847,12 @@ def fix_with_latest(conn, fix_id):
     for m in measurements:
         m["metrics"] = json.loads(m.pop("metrics_json") or "{}")
         m["delta"] = json.loads(m.pop("delta_json") or "{}")
+    withdrawn = [_recheck_stored(conn, fix, fix["baseline"], m)
+                 for m in measurements]
     fix["measurements"] = measurements
     fix["latest"] = measurements[-1] if measurements else None
+    if withdrawn and withdrawn[-1] and fix["status"] == "confirmed":
+        fix["status"] = "measuring"  # nothing left that confirms it
     pb, pa, pct = _pattern_scoped_delta(
         fix.get("waste_pattern"), fix["baseline"],
         fix["latest"]["metrics"] if fix["latest"] else None,
@@ -827,6 +872,9 @@ def all_fixes_with_latest(conn):
         if latest:
             latest["metrics"] = json.loads(latest.pop("metrics_json") or "{}")
             latest["delta"] = json.loads(latest.pop("delta_json") or "{}")
+            if (_recheck_stored(conn, r, r["baseline"], latest)
+                    and r["status"] == "confirmed"):
+                r["status"] = "measuring"  # nothing left that confirms it
         r["latest"] = latest
         pb, pa, pct = _pattern_scoped_delta(
             r.get("waste_pattern"), r["baseline"],

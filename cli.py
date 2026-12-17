@@ -1344,6 +1344,7 @@ def cmd_realstory():
         sys.exit(1)
 
     from db import cost_text
+    from fix_tracker import all_fixes_with_latest
     init_db()
     conn = get_conn()
     since = int((datetime.now(timezone.utc) - timedelta(days=30)).timestamp())
@@ -1373,7 +1374,8 @@ def cmd_realstory():
         "  SELECT session_id, SUM(cost_usd) AS cost, MIN(timestamp) AS ts, "
         "         SUM(cost_usd IS NULL) AS unpriced "
         "  FROM sessions WHERE project = ? GROUP BY session_id "
-        ") SELECT session_id, cost, unpriced, "
+        # Any session of unknown cost might be the real maximum.
+        ") SELECT session_id, cost, (SELECT SUM(unpriced) FROM s) AS unpriced, "
         "         datetime(ts,'unixepoch') AS date "
         "FROM s ORDER BY cost DESC LIMIT 1",
         (project,),
@@ -1405,6 +1407,9 @@ def cmd_realstory():
         "FROM fixes f WHERE project=? ORDER BY f.created_at DESC",
         (project,),
     ).fetchall()
+    # Status and verdict as Fix Tracker reports them: it withdraws stored
+    # results that compared an unknown cost.
+    checked = {f["id"]: f for f in all_fixes_with_latest(conn)} if fix_rows else {}
     conn.close()
 
     sessions = (totals["sessions"] if totals else 0) or 0
@@ -1469,9 +1474,10 @@ def cmd_realstory():
     print("\n  FIXES APPLIED:")
     if fix_rows:
         for r in fix_rows:
-            verdict = r["latest_verdict"] or "unmeasured"
+            fix = checked[r["id"]]
+            verdict = (fix["latest"] or {}).get("verdict") or "unmeasured"
             title = (r["title"] or "")[:50]
-            print(f"    #{r['id']:3} [{r['status']:9}] {r['waste_pattern']:18} verdict:{verdict:18} {title}")
+            print(f"    #{r['id']:3} [{fix['status']:9}] {r['waste_pattern']:18} verdict:{verdict:18} {title}")
     else:
         print("    (no fixes yet)")
     print()
