@@ -61,6 +61,7 @@ class TestQaChecksOnACleanInstall(unittest.TestCase):
         self.plant_violation(installed)
         status, evidence = self.check("check_banned_strings", installed)
         self.assertEqual(status, "DOD", evidence)
+        self.assertIn("planted.py", evidence)
 
     def test_missing_research_reports_does_not_fail_an_install(self):
         status, evidence = self.check("check_researcher_staleness")
