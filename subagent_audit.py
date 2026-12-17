@@ -8,7 +8,7 @@ actual rows by GROUPing on parent_session_id. is_subagent IS populated
 import os
 import sqlite3
 
-from db import connect_existing
+from db import connect_existing, cost_text
 
 
 def load_db():
@@ -45,16 +45,22 @@ def run_subagent_audit(days=30):
           SUM(CASE WHEN is_subagent=1 THEN cost_usd ELSE 0 END),
           COUNT(DISTINCT CASE WHEN is_subagent=0 OR is_subagent IS NULL THEN session_id END),
           COUNT(DISTINCT CASE WHEN is_subagent=1 THEN session_id END),
-          SUM(cost_usd)
+          SUM(cost_usd),
+          COUNT(*),
+          SUM(cost_usd IS NULL),
+          SUM(cost_usd IS NULL AND is_subagent=1)
         FROM sessions
         WHERE timestamp >= {cutoff}
     """)
-    main_cost, sub_cost, main_sess, sub_sess, total = cur.fetchone()
+    (main_cost, sub_cost, main_sess, sub_sess, total,
+     requests, unpriced, sub_unpriced) = cur.fetchone()
+    unpriced = unpriced or 0
+    sub_unpriced = sub_unpriced or 0
     main_cost = main_cost or 0
     sub_cost = sub_cost or 0
     total = total or 0
 
-    if total == 0:
+    if total == 0 and not unpriced:
         print(f"No cost data in last {days} days.  Try: burnctl subagent-audit 90")
         conn.close()
         return
@@ -62,10 +68,15 @@ def run_subagent_audit(days=30):
     sub_pct = sub_cost / total * 100 if total else 0
     print()
     print("Overall split:")
-    print(f"  Main agent:  ${main_cost:.4f}  ({main_sess or 0} sessions)")
-    print(f"  Subagents:   ${sub_cost:.4f}  ({sub_sess or 0} sessions) — {sub_pct:.1f}% of total")
-    print(f"  Total:       ${total:.4f}")
-    if sub_pct > 40:
+    # A share of a total that is partly unknown is not a share.
+    share = "" if unpriced else f" — {sub_pct:.1f}% of total"
+    print(f"  Main agent:  {cost_text(main_cost, unpriced - sub_unpriced, 4)}  ({main_sess or 0} sessions)")
+    print(f"  Subagents:   {cost_text(sub_cost, sub_unpriced, 4)}  ({sub_sess or 0} sessions){share}")
+    print(f"  Total:       {cost_text(total, unpriced, 4)}")
+    if unpriced:
+        print(f"\n  Cost unknown: {unpriced} of {requests} request(s) could not be priced —")
+        print("  not counted as $0, so the subagent share cannot be judged.")
+    elif sub_pct > 40:
         print(f"\n  ⚠️  Subagents consume {sub_pct:.0f}% of budget — review chain depths below.")
     elif sub_pct > 20:
         print(f"\n  🟡 Subagents at {sub_pct:.0f}% of budget — worth monitoring.")
@@ -81,11 +92,13 @@ def run_subagent_audit(days=30):
           SUM(CASE WHEN is_subagent=1 THEN cost_usd ELSE 0 END) AS sub_cost,
           SUM(cost_usd) AS proj_total,
           COUNT(DISTINCT CASE WHEN is_subagent=1 THEN session_id END) AS sub_sess,
-          SUM(CASE WHEN is_subagent=1 THEN input_tokens+output_tokens ELSE 0 END) AS sub_tokens
+          SUM(CASE WHEN is_subagent=1 THEN input_tokens+output_tokens ELSE 0 END) AS sub_tokens,
+          SUM(cost_usd IS NULL) AS unpriced,
+          SUM(cost_usd IS NULL AND is_subagent=1) AS sub_unpriced
         FROM sessions
         WHERE timestamp >= {cutoff}
         GROUP BY display_project
-        HAVING sub_cost > 0
+        HAVING sub_cost > 0 OR sub_unpriced > 0
         ORDER BY sub_cost DESC
         LIMIT 10
     """)
@@ -93,11 +106,15 @@ def run_subagent_audit(days=30):
     if rows:
         print()
         print("Per-project subagent breakdown:")
-        for proj, sc, pt, ss, st in rows:
+        for proj, sc, pt, ss, st, unk, sub_unk in rows:
             pct = (sc / pt * 100) if pt else 0
             icon = "🔴" if pct > 50 else "🟡" if pct > 25 else "🟢"
+            if unk:
+                icon, of_total = "❔", "share of project unknown"
+            else:
+                of_total = f"{pct:.0f}% of project total"
             print(f"\n  {icon} {proj or 'unknown'}")
-            print(f"     Subagent cost: ${sc:.4f}  ({pct:.0f}% of project total)")
+            print(f"     Subagent cost: {cost_text(sc, sub_unk, 4)}  ({of_total})")
             print(f"     Subagent sessions: {ss}  |  Tokens: {int(st or 0):,}")
 
     # Chain depth: derive from parent_session_id (subagent_count column is dead)
@@ -106,7 +123,8 @@ def run_subagent_audit(days=30):
           parent_session_id,
           COUNT(DISTINCT session_id) AS chain_depth,
           SUM(cost_usd) AS chain_cost,
-          MAX(project) AS proj
+          MAX(project) AS proj,
+          SUM(cost_usd IS NULL) AS unpriced
         FROM sessions
         WHERE is_subagent=1
           AND parent_session_id IS NOT NULL
@@ -120,9 +138,9 @@ def run_subagent_audit(days=30):
     if chains:
         print()
         print("🔴 Deep subagent chains (>3 distinct subagents per parent):")
-        for parent, depth, cost, proj in chains:
+        for parent, depth, cost, proj, unk in chains:
             short_parent = (parent or "?")[:12]
-            print(f"  parent={short_parent}…  depth={depth}  cost=${cost:.4f}  ({proj or 'unknown'})")
+            print(f"  parent={short_parent}…  depth={depth}  cost={cost_text(cost, unk, 4)}  ({proj or 'unknown'})")
     else:
         print()
         print("✓ No deep subagent chains (>3 subagents per parent) detected.")

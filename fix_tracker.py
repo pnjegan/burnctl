@@ -34,6 +34,7 @@ on `plan_type` to keep those two worlds from being conflated.
 
 import json
 import os
+import re
 import sqlite3
 import time
 from collections import defaultdict
@@ -89,6 +90,103 @@ COST_WORSENED_PCT = 10
 CONFIRM_MIN_DAYS = 7
 
 
+# ─── Unknown cost ────────────────────────────────────────────────
+
+CANNOT_COMPARE = "cannot_compare"
+
+
+class _UnknownCost:
+    """Prints as "unknown" wherever a caller formats a cost as a number.
+
+    Stored deltas hold None (JSON null). `burnctl measure` formats the delta it
+    gets back with specs like `<10.2f`, which None cannot survive, and a number
+    would have to be a made-up one. Not a float on purpose: json.dumps would
+    write a float subclass as its value, i.e. 0.0.
+    """
+
+    def __format__(self, spec):
+        width = re.match(r"[<>^]?\d+", spec)
+        return format("unknown", width.group() if width else "")
+
+    def __str__(self):
+        return "unknown"
+
+    def __bool__(self):
+        return False
+
+    def __lt__(self, other):
+        return False
+
+    __gt__ = __le__ = __ge__ = __lt__
+
+
+UNKNOWN_COST = _UnknownCost()
+
+
+def _printable(delta):
+    """`delta` with its unknown costs formattable. For display, not storage."""
+    out = dict(delta)
+    for key in ("cost_usd", "avg_cost_per_session"):
+        out[key] = {k: UNKNOWN_COST if v is None else v
+                    for k, v in delta[key].items()}
+    if out["api_equivalent_savings_monthly"] is None:
+        out["api_equivalent_savings_monthly"] = UNKNOWN_COST
+    return out
+
+
+def _unpriced_rows(conn, snapshot, project, since):
+    """How many requests behind `snapshot` have no known cost.
+
+    Snapshots stored before this count existed do not carry it, and their
+    cost_usd silently left those requests out. Their rows are still in the
+    database, so count them over the window the snapshot covered.
+    """
+    if "unpriced_rows" in snapshot:
+        return snapshot["unpriced_rows"]
+    until = snapshot.get("captured_at")
+    if not until:
+        return 0
+    return conn.execute(
+        "SELECT COUNT(*) FROM sessions WHERE project = ? AND cost_usd IS NULL "
+        "AND timestamp >= ? AND timestamp <= ?", (project, since, until),
+    ).fetchone()[0]
+
+
+def _unpriced_counts(conn, fix, baseline, current):
+    """(before, after) requests of unknown cost, for one fix's comparison."""
+    window = max(baseline.get("days_window", 7), 1) * 86400
+    return (
+        _unpriced_rows(conn, baseline, fix["project"],
+                       (baseline.get("captured_at") or 0) - window),
+        _unpriced_rows(conn, current, fix["project"], fix["created_at"] or 0),
+    )
+
+
+def _recheck_stored(conn, fix, baseline, measurement):
+    """Withdraw a stored result that compared an unknown cost. In memory only.
+
+    Measurements stored before `unpriced_rows` existed may hold a saving that
+    was really missing spend. They are not re-measured on their own: a
+    confirmed fix is skipped by every automatic path. Returns True if withdrawn.
+    """
+    delta = measurement["delta"]
+    if "unpriced_rows" in delta:
+        return False
+    before, after = _unpriced_counts(conn, fix, baseline,
+                                     measurement["metrics"])
+    if not (before or after):
+        return False
+    delta["unpriced_rows"] = {"before": before, "after": after}
+    for key in ("cost_usd", "avg_cost_per_session"):
+        old = delta.get(key) or {}
+        delta[key] = {"before": None if before else old.get("before"),
+                      "after": None if after else old.get("after"),
+                      "pct_change": None}
+    delta["api_equivalent_savings_monthly"] = None
+    measurement["verdict"] = CANNOT_COMPARE
+    return True
+
+
 # ─── Plan lookup ─────────────────────────────────────────────────
 
 def get_project_plan_info(conn, project):
@@ -136,6 +234,7 @@ def capture_baseline(conn, project, days_window=7, since_override=None):
              COALESCE(SUM(input_tokens), 0) AS input_tok,
              COALESCE(SUM(output_tokens), 0) AS output_tok,
              COUNT(*) AS total_rows,
+             COALESCE(SUM(cost_usd IS NULL), 0) AS unpriced_rows,
              COALESCE(SUM(CASE WHEN compaction_detected=1 THEN 1 ELSE 0 END), 0) AS compactions,
              COALESCE(SUM(CASE WHEN is_subagent=1 THEN cost_usd ELSE 0 END), 0) AS subagent_cost
            FROM sessions
@@ -239,6 +338,9 @@ def capture_baseline(conn, project, days_window=7, since_override=None):
         "plan_type": plan,
         "plan_cost_usd": plan_cost,
         "sessions_count": sessions_count,
+        # Costs here cover priced requests only; unpriced_rows is how many
+        # were left out. Never compare costs without checking it.
+        "unpriced_rows": int(agg["unpriced_rows"]),
         "cost_usd": round(total_cost, 4),
         "avg_cost_per_session": round(avg_cost_per_session, 4),
         "cache_hit_rate": round(cache_hit_rate, 2),
@@ -420,6 +522,21 @@ def compute_delta(conn, fix_id, current=None):
         api_equivalent_savings_monthly = 0.0
         savings_unreliable_reason = "no_current_sessions"
 
+    # Costs that leave out an unpriced request cannot be compared: the missing
+    # spend would read as a drop, i.e. as a saving.
+    unpriced_before, unpriced_after = _unpriced_counts(
+        conn, fix, baseline, current)
+    cost_unknown = bool(unpriced_before or unpriced_after)
+    if cost_unknown:
+        api_equivalent_savings_monthly = None
+
+    def _cost_delta(before, after, places):
+        return {
+            "before": None if unpriced_before else round(before, places),
+            "after": None if unpriced_after else round(after, places),
+            "pct_change": None if cost_unknown else _pct_change(before, after),
+        }
+
     # Output multiplier
     if before_fpw > 0 and after_fpw > 0:
         improvement_multiplier = round(after_fpw / before_fpw, 2)
@@ -446,12 +563,9 @@ def compute_delta(conn, fix_id, current=None):
         "tokens_saved": tokens_saved,
         "files_per_window": {"before": before_fpw, "after": after_fpw,
                              "pct_change": _pct_change(before_fpw, after_fpw)},
-        "avg_cost_per_session": {"before": round(before_cps, 4),
-                                 "after": round(after_cps, 4),
-                                 "pct_change": _pct_change(before_cps, after_cps)},
-        "cost_usd": {"before": round(before_total_cost, 2),
-                     "after": round(after_total_cost, 2),
-                     "pct_change": _pct_change(before_total_cost, after_total_cost)},
+        "avg_cost_per_session": _cost_delta(before_cps, after_cps, 4),
+        "cost_usd": _cost_delta(before_total_cost, after_total_cost, 2),
+        "unpriced_rows": {"before": unpriced_before, "after": unpriced_after},
         "avg_turns_per_session": {"before": baseline.get("avg_turns_per_session", 0),
                                   "after": current.get("avg_turns_per_session", 0),
                                   "pct_change": _pct_change(
@@ -488,7 +602,12 @@ def compute_delta(conn, fix_id, current=None):
 
 
 def determine_verdict(delta, plan_type, sessions_since):
-    """Return 'improving' | 'worsened' | 'neutral' | 'insufficient_data'.
+    """Return 'improving' | 'worsened' | 'neutral' | 'insufficient_data'
+    | 'cannot_compare'.
+
+    cannot_compare comes before everything else: if any request on either side
+    has no known cost, no verdict is given. Waste counts do not escape this,
+    because cost_outlier events are themselves derived from cost.
 
     Directional checks run FIRST. insufficient_data is the
     fallthrough when sessions are low AND no threshold was
@@ -500,6 +619,10 @@ def determine_verdict(delta, plan_type, sessions_since):
     trigger in both modes because reducing waste should help
     either metric.
     """
+    unpriced = delta.get("unpriced_rows") or {}
+    if unpriced.get("before") or unpriced.get("after"):
+        return CANNOT_COMPARE
+
     waste_pct = delta["waste_events"]["pct_change"]
     if waste_pct <= -WASTE_IMPROVING_PCT:
         return "improving"
@@ -561,7 +684,7 @@ def measure_fix(conn, fix_id):
         update_fix_status(conn, fix_id, "applied")  # keep 'applied' on regression
     else:
         update_fix_status(conn, fix_id, "measuring")
-    return delta, verdict, metrics
+    return _printable(delta), verdict, metrics
 
 
 def auto_measure_pending():
@@ -572,7 +695,8 @@ def auto_measure_pending():
     dict for callers that want to print results.
     """
     summary = {"measured": 0, "improving": 0, "worsened": 0,
-               "neutral": 0, "insufficient_data": 0, "errors": 0}
+               "neutral": 0, "insufficient_data": 0, CANNOT_COMPARE: 0,
+               "errors": 0}
     try:
         from db import get_conn, init_db
         init_db()
@@ -637,6 +761,15 @@ def build_share_card(fix, latest_measurement):
     delta = json.loads(latest_measurement.get("delta_json") or "{}")
     current_metrics = json.loads(latest_measurement.get("metrics_json") or "{}")
     days = delta.get("days_elapsed", 0)
+    if "unpriced_rows" not in delta:
+        # Stored by an older version, and callers pass no connection.
+        conn = get_conn()
+        if conn is not None:
+            try:
+                _recheck_stored(conn, fix, baseline,
+                                {"delta": delta, "metrics": current_metrics})
+            finally:
+                conn.close()
 
     # UX-3: pattern-scoped before/after replaces project-total waste line.
     # If pattern data isn't available (null waste_pattern, missing metrics),
@@ -649,6 +782,11 @@ def build_share_card(fix, latest_measurement):
         pct_s = f" ({_signed(pct)}%)" if pct is not None else ""
         lines.append(f"• {pattern_label} events: {pb} → {pa}{pct_s}")
 
+    unpriced = delta.get("unpriced_rows") or {}
+    n_unpriced = (unpriced.get("before") or 0) + (unpriced.get("after") or 0)
+    if n_unpriced:
+        lines.append(f"• Cost: cannot compare ({n_unpriced} request(s) of unknown cost)")
+
     if plan_type in ("max", "pro"):
         eff = delta.get("waste_free_ratio") or delta.get("effective_window_pct", {})
         lines.append(f"• Window efficiency: {eff.get('before', 0)}% → {eff.get('after', 0)}% useful tokens")
@@ -657,7 +795,7 @@ def build_share_card(fix, latest_measurement):
         # whole project's sessions, so per-fix dollar attribution isn't
         # supportable. Honest framing: same plan, observation only.
         lines.append(f"Same ${plan_cost:.0f}/mo plan · project-level observation")
-    else:  # api
+    elif not n_unpriced:  # api
         cps = delta.get("avg_cost_per_session", {})
         monthly = delta.get("api_equivalent_savings_monthly", 0)
         lines.append(f"• Cost per session: ${cps.get('before', 0):.2f} → ${cps.get('after', 0):.2f} ({_signed(cps.get('pct_change', 0))}%)")
@@ -709,8 +847,12 @@ def fix_with_latest(conn, fix_id):
     for m in measurements:
         m["metrics"] = json.loads(m.pop("metrics_json") or "{}")
         m["delta"] = json.loads(m.pop("delta_json") or "{}")
+    withdrawn = [_recheck_stored(conn, fix, fix["baseline"], m)
+                 for m in measurements]
     fix["measurements"] = measurements
     fix["latest"] = measurements[-1] if measurements else None
+    if withdrawn and withdrawn[-1] and fix["status"] == "confirmed":
+        fix["status"] = "measuring"  # nothing left that confirms it
     pb, pa, pct = _pattern_scoped_delta(
         fix.get("waste_pattern"), fix["baseline"],
         fix["latest"]["metrics"] if fix["latest"] else None,
@@ -730,6 +872,9 @@ def all_fixes_with_latest(conn):
         if latest:
             latest["metrics"] = json.loads(latest.pop("metrics_json") or "{}")
             latest["delta"] = json.loads(latest.pop("delta_json") or "{}")
+            if (_recheck_stored(conn, r, r["baseline"], latest)
+                    and r["status"] == "confirmed"):
+                r["status"] = "measuring"  # nothing left that confirms it
         r["latest"] = latest
         pb, pa, pct = _pattern_scoped_delta(
             r.get("waste_pattern"), r["baseline"],
