@@ -31,8 +31,8 @@ SOURCE = (
     "(19,848 1h-cache tokens on haiku = $0.039696 of a $0.04004 bill, "
     "2026-09-27) come from a sibling internal rate table, which is the "
     "better-sourced of the two tables this file reconciles. "
-    "The entries marked 2026-12-17 in PRICES and the regional Bedrock premium "
-    "were read that day from "
+    "The entries marked 2026-12-17 in PRICES, the regional Bedrock premium and "
+    "two corrected cache reads (Sonnet 5.5, Mythos 5.1) were read that day from "
     "https://platform.claude.com/docs/en/about-claude/pricing.md"
 )
 
@@ -91,7 +91,10 @@ CACHE_READ = {
     "claude-fable-5-2":  0.20,
     "claude-mythos-5-2": 0.20,
     "claude-opus-5-5":   0.20,
-    "claude-sonnet-5-5": 0.20,
+    # Corrected 2026-12-17 from the pricing.md page cited in PRICES. Sonnet 5.5
+    # read $0.20 here, and Mythos 5.1 had no entry, so it took 0.10x = $1.00.
+    "claude-sonnet-5-5": 0.10,
+    "claude-mythos-5-1": 0.25,
     "claude-fable-5-1":  0.25,
 }
 

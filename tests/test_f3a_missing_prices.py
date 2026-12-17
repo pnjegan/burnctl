@@ -54,7 +54,9 @@ class FableFiveTwoIsPriced(unittest.TestCase):
 
 
 class EveryModelOnThePricingPageIsListed(unittest.TestCase):
-    """The models pricing.py lacked on 2026-12-17, figures as printed there.
+    """The whole model table on that page, figures as printed 2026-12-17.
+
+    ADDED is what pricing.py lacked; LISTED is what it already had.
 
     USD per MTok: input, 5m write, 1h write, cache read, output.
     """
@@ -68,6 +70,22 @@ class EveryModelOnThePricingPageIsListed(unittest.TestCase):
         "claude-sonnet-4-5": (3.00, 3.75, 6.00, 0.30, 15.00),
         "claude-sonnet-4":   (3.00, 3.75, 6.00, 0.30, 15.00),
     }
+    LISTED = {
+        "claude-fable-5-2":  (8.00, 10.00, 16.00, 0.20, 40.00),
+        "claude-fable-5-1":  (10.00, 12.50, 20.00, 0.25, 50.00),
+        "claude-mythos-5-1": (10.00, 12.50, 20.00, 0.25, 50.00),
+        "claude-fable-5":    (10.00, 12.50, 20.00, 1.00, 50.00),
+        "claude-opus-5-5":   (4.00, 5.00, 8.00, 0.20, 20.00),
+        "claude-opus-5":     (5.00, 6.25, 10.00, 0.50, 25.00),
+        "claude-opus-4-8":   (5.00, 6.25, 10.00, 0.50, 25.00),
+        "claude-opus-4-7":   (5.00, 6.25, 10.00, 0.50, 25.00),
+        "claude-opus-4-6":   (5.00, 6.25, 10.00, 0.50, 25.00),
+        "claude-sonnet-5-5": (2.00, 2.50, 4.00, 0.10, 10.00),
+        "claude-sonnet-5":   (2.00, 2.50, 4.00, 0.20, 10.00),
+        "claude-sonnet-4-6": (3.00, 3.75, 6.00, 0.30, 15.00),
+        "claude-haiku-5-5":  (0.10, 0.125, 0.20, 0.01, 0.50),
+        "claude-haiku-4-5":  (1.00, 1.25, 2.00, 0.10, 5.00),
+    }
     FIELDS = ("input", "cache_5m", "cache_1h", "cache_read", "output")
 
     def check(self, table):
@@ -79,6 +97,12 @@ class EveryModelOnThePricingPageIsListed(unittest.TestCase):
 
     def test_added_models(self):
         self.check(self.ADDED)
+
+    def test_models_already_listed(self):
+        self.check(self.LISTED)
+
+    def test_the_table_is_exactly_the_page(self):
+        self.assertEqual(set(pricing.PRICES), set(self.ADDED) | set(self.LISTED))
 
     def test_dated_ids_reach_them(self):
         for raw, want in (
