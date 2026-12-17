@@ -145,7 +145,7 @@ def _pick_free_port(start, end):
     return None
 
 
-def cmd_dashboard():
+def cmd_dashboard(skip_init=False):
     global _pid_lock_handle
     # Validate the DB BEFORE taking the single-instance lock or a port: an
     # unusable DB is reported by main()'s one handler, and a start that cannot
@@ -196,7 +196,11 @@ def cmd_dashboard():
 
     while restart_count <= MAX_RESTARTS:
         try:
-            _run_dashboard(args.port, args.no_browser, args.skip_init)
+            if _run_dashboard(args.port, args.no_browser, args.skip_init or skip_init):
+                # The setup wizard ran; now serve. Remembered here so that a
+                # failed start retries serving instead of asking again.
+                skip_init = True
+                continue
             break  # clean exit
         except KeyboardInterrupt:
             print("\nburnctl stopped.")
@@ -219,34 +223,6 @@ def cmd_dashboard():
             restart_delay = min(restart_delay * 2, 60)
 
 
-def cleanup_orphan_mcp():
-    """Kill stale mcp_server.py processes left behind by prior Claude Code
-    sessions. Called once at dashboard start. Intentionally blunt: kills
-    every non-self mcp_server.py process. An active Claude Code session
-    will respawn its MCP child on next tool call — no loss, brief blip."""
-    import subprocess
-    import signal
-    try:
-        result = subprocess.run(
-            ["pgrep", "-f", "mcp_server.py"],
-            capture_output=True, text=True, timeout=5,
-        )
-        pids = [p for p in result.stdout.strip().split("\n") if p]
-        current_pid = str(os.getpid())
-        killed = 0
-        for pid in pids:
-            if pid and pid != current_pid:
-                try:
-                    os.kill(int(pid), signal.SIGKILL)
-                    killed += 1
-                except (ProcessLookupError, ValueError):
-                    pass
-        if killed:
-            print(f"[mcp] Cleaned up {killed} orphan MCP process(es)", flush=True)
-    except Exception:
-        pass
-
-
 def _run_dashboard(port=8080, no_browser=False, skip_init=False):
     init_db()
     rows = scan_all()
@@ -266,8 +242,10 @@ def _run_dashboard(port=8080, no_browser=False, skip_init=False):
         print("First run detected. Running setup wizard...", flush=True)
         print("(Skip with: python3 cli.py dashboard --skip-init)", flush=True)
         print(flush=True)
-        cmd_init()
-        return
+        # This process already holds the single-instance lock, so go back to
+        # cmd_dashboard to serve; a second dashboard would be refused.
+        cmd_init(start_dashboard=False)
+        return True
 
     conn.close()
 
@@ -310,8 +288,6 @@ def _run_dashboard(port=8080, no_browser=False, skip_init=False):
     else:
         print(f"  Open http://localhost:{port} in your browser.", flush=True)
     print(flush=True)
-
-    cleanup_orphan_mcp()
 
     start_periodic_scan(interval_seconds=300)
     # v5 clean-arch: no claude.ai polling on startup. The local-JSONL scan
@@ -388,7 +364,7 @@ def _detect_plan_two_tier():
     return None, email
 
 
-def cmd_init():
+def cmd_init(start_dashboard=True):
     """Interactive first-run setup wizard. Skips questions that can be
     auto-detected from ~/.claude/.credentials.json."""
     init_db()
@@ -523,8 +499,10 @@ def cmd_init():
     print(flush=True)
     conn.close()
 
-    # Auto-start dashboard after init
-    cmd_dashboard()
+    # Auto-start dashboard after init. skip_init: the wizard has just run, and
+    # with no sessions scanned yet the first-run check would ask it all again.
+    if start_dashboard:
+        cmd_dashboard(skip_init=True)
 
 
 def cmd_scan():

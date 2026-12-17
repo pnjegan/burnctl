@@ -56,9 +56,9 @@ def resolve_db_path(db_path=DB_DEFAULT):
          resolved one, and tests that point at a temp DB)
       2. db.resolved_db_path() — THE shared order, the same one get_conn()
          opens with
-      3. the module default `data/usage.db`, relative to the cwd, if it
-         exists and nothing above did (kept so an existing dev layout does
-         not stop resolving)
+
+    There is no cwd-relative fallback: the launcher runs this in the user's own
+    directory, where a `data/usage.db` is not burnctl's to open.
 
     This used to carry its own three-candidate order whose first hit was the
     cwd-relative default, returned verbatim. That is why the unusable-DB
@@ -73,8 +73,6 @@ def resolve_db_path(db_path=DB_DEFAULT):
     shared = _shared()
     if shared:
         return os.path.abspath(shared)
-    if db_path and os.path.exists(db_path):
-        return os.path.abspath(db_path)
     return None
 
 
