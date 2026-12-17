@@ -196,7 +196,11 @@ def cmd_dashboard(skip_init=False):
 
     while restart_count <= MAX_RESTARTS:
         try:
-            _run_dashboard(args.port, args.no_browser, args.skip_init or skip_init)
+            if _run_dashboard(args.port, args.no_browser, args.skip_init or skip_init):
+                # The setup wizard ran; now serve. Remembered here so that a
+                # failed start retries serving instead of asking again.
+                skip_init = True
+                continue
             break  # clean exit
         except KeyboardInterrupt:
             print("\nburnctl stopped.")
@@ -238,10 +242,10 @@ def _run_dashboard(port=8080, no_browser=False, skip_init=False):
         print("First run detected. Running setup wizard...", flush=True)
         print("(Skip with: python3 cli.py dashboard --skip-init)", flush=True)
         print(flush=True)
-        # This process already holds the single-instance lock, so come back here
-        # to serve rather than letting the wizard start a second dashboard.
+        # This process already holds the single-instance lock, so go back to
+        # cmd_dashboard to serve; a second dashboard would be refused.
         cmd_init(start_dashboard=False)
-        return _run_dashboard(port, no_browser, skip_init=True)
+        return True
 
     conn.close()
 

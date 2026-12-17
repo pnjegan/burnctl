@@ -13,6 +13,7 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -124,6 +125,39 @@ class TestDashboardStart(unittest.TestCase):
         # Not locked when the wizard runs, but with no sessions yet the
         # dashboard it starts would ask the same questions again.
         self.assertServesAfterOneWizard("init")
+
+    def test_a_failed_start_after_the_wizard_keeps_the_answers(self):
+        # Another program takes the port while the user is answering. The
+        # restart loop must retry serving, not ask again: with stdin at EOF a
+        # second wizard would save its defaults over the user's plan.
+        port = _free_port()
+        with open(self.log, "w") as out:
+            proc = subprocess.Popen(
+                [sys.executable, "cli.py", "dashboard", "--no-browser",
+                 "--port", str(port)],
+                cwd=self.tree, env=self.env, stdin=subprocess.PIPE,
+                stdout=out, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(self.stop, proc)
+        self.wait_for("Enter 1-4:")
+        with socket.socket() as squatter:
+            squatter.bind(("127.0.0.1", port))
+            squatter.listen()
+            proc.stdin.write("2\nWork\n")
+            proc.stdin.close()
+            self.wait_for("crashed (attempt 1/")
+        self.wait_for(f"Dashboard: http://127.0.0.1:{port}")
+        self.assertEqual(self.output().count("burnctl Setup"), 1, self.output())
+        conn = sqlite3.connect(self.env["BURNCTL_DB"])
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("SELECT label, plan FROM accounts").fetchall(),
+                         [("Work (Pro)", "pro")])
+
+    def wait_for(self, text, seconds=40):
+        deadline = time.monotonic() + seconds
+        while text not in self.output():
+            if time.monotonic() > deadline:
+                self.fail(f"never printed {text!r}:\n{self.output()}")
+            time.sleep(0.1)
 
     def test_a_second_dashboard_is_still_refused(self):
         first, _, _ = self.start("dashboard", "--skip-init")
