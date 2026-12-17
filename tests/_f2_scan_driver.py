@@ -24,6 +24,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PARENT_SID = "11111111-2222-3333-4444-555555555555"
 PARENT_TOOLS = ["Bash", "Bash", "Bash"]                      # 3 -> parent row
 SUBAGENT_TOOLS = ["Read", "Read", "Read", "Read", "Read", "Read", "Read"]  # 7
+# A SECOND sub-agent under the same parent. Its count differs from the first so
+# that a consumer collapsing with MAX() reports 7 where the truth is 7+2=9.
+SUBAGENT2_TOOLS = ["Grep", "Grep"]                                         # 2
 
 
 def _msg(tool_names, out_tokens):
@@ -50,20 +53,23 @@ def _write_jsonl(path, tool_names, out_tokens):
 def paths(work):
     proj = os.path.join(work, "projects", "demo")
     return (os.path.join(proj, PARENT_SID + ".jsonl"),
-            os.path.join(proj, PARENT_SID, "subagents", "agent-abc123.jsonl"))
+            os.path.join(proj, PARENT_SID, "subagents", "agent-abc123.jsonl"),
+            os.path.join(proj, PARENT_SID, "subagents", "agent-def456.jsonl"))
 
 
 def build(work, with_request_id=True):
-    parent_file, sub_file = paths(work)
+    parent_file, sub_file, sub2_file = paths(work)
     _write_jsonl(parent_file, PARENT_TOOLS, 100)
     _write_jsonl(sub_file, SUBAGENT_TOOLS, 900)
+    _write_jsonl(sub2_file, SUBAGENT2_TOOLS, 400)
 
     import db
     db.init_db()
     conn = db.get_conn()
     # One row per transcript. Same session_id, different source_path and
     # is_subagent -- the exact shape the defect collapses.
-    for i, (src, is_sub) in enumerate(((parent_file, 0), (sub_file, 1))):
+    for i, (src, is_sub) in enumerate(((parent_file, 0), (sub_file, 1),
+                                       (sub2_file, 1))):
         conn.execute(
             "INSERT INTO sessions (session_id, timestamp, project, account, model,"
             " input_tokens, output_tokens, cost_usd, source_path, is_subagent,"
@@ -72,10 +78,9 @@ def build(work, with_request_id=True):
             (PARENT_SID, 1762000000 + i, "demo", "max", "claude-opus",
              10, 100, 1.0, src, is_sub,
              ("req-%d" % i) if with_request_id else "", 0, None))
-    conn.execute("INSERT OR REPLACE INTO scan_state (file_path, last_offset,"
-                 " last_scanned, lines_processed) VALUES (?,0,0,0)", (parent_file,))
-    conn.execute("INSERT OR REPLACE INTO scan_state (file_path, last_offset,"
-                 " last_scanned, lines_processed) VALUES (?,0,0,0)", (sub_file,))
+    for f in (parent_file, sub_file, sub2_file):
+        conn.execute("INSERT OR REPLACE INTO scan_state (file_path, last_offset,"
+                     " last_scanned, lines_processed) VALUES (?,0,0,0)", (f,))
     conn.commit()
     conn.close()
 

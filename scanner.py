@@ -956,7 +956,7 @@ def update_session_tool_classification(conn, session_id, counts, source_path):
     without it. scan_jsonl_file stores source_path = the transcript path, which
     is exactly what the caller is iterating.
     """
-    conn.execute(
+    cur = conn.execute(
         "UPDATE sessions SET "
         "  tool_call_count=?, bash_count=?, read_count=?, write_count=?, "
         "  grep_count=?, mcp_count=?, max_output_tokens=? "
@@ -965,6 +965,16 @@ def update_session_tool_classification(conn, session_id, counts, source_path):
          counts["write_count"], counts["grep_count"], counts["mcp_count"],
          counts["max_output_tokens"], session_id, source_path),
     )
+    if cur.rowcount == 0:
+        # Say so rather than vanish. Keying on session_id alone always matched
+        # SOMETHING; the composite needs the path string to agree with what
+        # scan_jsonl_file stored. If data_paths is ever re-pointed at a symlink
+        # or a ~-expanded spelling, scan_state repopulates under the new form
+        # while historical rows keep the old one, and this write would silently
+        # land nowhere. Writing a wrong value used to be the failure mode;
+        # writing none must not be a quiet one.
+        print(f"[scanner] no rows matched for tool classification: "
+              f"{session_id[:12]} @ {source_path}", file=sys.stderr)
 
 
 def scan_lifecycle_events(conn):
