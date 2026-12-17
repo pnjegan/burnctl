@@ -82,6 +82,7 @@ class ProviderSpellingsReachTheExactTable(unittest.TestCase):
                     "us.anthropic.", "anthropic.", "us.claude-opus-5",
                     "evil.anthropic.claude-opus-5",
                     "us-gov.anthropic.claude-opus-5",
+                    "apac.anthropic.claude-opus-5",
                     "us.us.anthropic.claude-opus-5",
                     "claude-opus-5-v1:0", "claude-opus-5@latest",
                     "xclaude-opus-5", "claude-opus-5x", "claude-opus",
