@@ -9,6 +9,7 @@
 SAFETY: `pgrep` is a stub that only ever names the decoy started here, so this
 suite cannot reach a real process even against code that still kills.
 """
+import json
 import os
 import shutil
 import signal
@@ -151,6 +152,50 @@ class TestDashboardStart(unittest.TestCase):
         self.addCleanup(conn.close)
         self.assertEqual(conn.execute("SELECT label, plan FROM accounts").fetchall(),
                          [("Work (Pro)", "pro")])
+
+    def plant_transcript(self):
+        # One scanned session, so "no sessions yet" is not what asks again.
+        proj = os.path.join(self.home, ".claude", "projects", "demo")
+        os.makedirs(proj)
+        sid = "11111111-2222-3333-4444-555555555555"
+        with open(os.path.join(proj, sid + ".jsonl"), "w") as fh:
+            for i in range(3):
+                fh.write(json.dumps({
+                    "type": "assistant", "sessionId": sid, "uuid": f"u{i}",
+                    "requestId": f"req_{i}",
+                    "timestamp": f"2026-12-01T00:00:0{i}.000Z",
+                    "message": {
+                        "id": f"msg_{i}", "role": "assistant",
+                        "model": "claude-opus-4-20250514",
+                        "usage": {"input_tokens": 10, "output_tokens": 100},
+                        "content": [{"type": "text", "text": "hi"}]}}) + "\n")
+
+    def accounts(self):
+        conn = sqlite3.connect(self.env["BURNCTL_DB"])
+        self.addCleanup(conn.close)
+        return conn.execute("SELECT label, plan FROM accounts").fetchall()
+
+    def assertSecondStartDoesNotAsk(self, answers, saved):
+        proc, _, out = self.start("dashboard", answers=answers)
+        self.assertEqual(out.count("burnctl Setup"), 1, out)
+        self.assertEqual(self.accounts(), saved)
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(15)
+        # stdin at EOF: a wizard that ran again would take every default.
+        _, _, out = self.start("dashboard")
+        self.assertNotIn("burnctl Setup", out)
+        self.assertEqual(self.accounts(), saved)
+
+    def test_accepting_the_default_name_is_asked_once(self):
+        # Enter, Enter saves "Personal (Max)" -- the same label the unanswered
+        # default account carries, so the label cannot say the wizard is done.
+        self.plant_transcript()
+        self.assertSecondStartDoesNotAsk("\n\n", [("Personal (Max)", "max")])
+
+    def test_answers_given_before_any_session_are_asked_once(self):
+        # No sessions yet is not "never set up": the second wizard used to
+        # save its defaults over the plan the user had chosen.
+        self.assertSecondStartDoesNotAsk("2\nWork\n", [("Work (Pro)", "pro")])
 
     def wait_for(self, text, seconds=40):
         deadline = time.monotonic() + seconds

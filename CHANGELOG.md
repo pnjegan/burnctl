@@ -4806,3 +4806,104 @@ not write it. Commit messages carry the detail; this is the index.
     measured.
 - **F5 is committed locally on `fix/f5-waste-parent` and not merged.**
 - Carried forward from v4.6.0: the `v4.6.0` git tag is still a human action.
+
+## v4.6.1 — What you will notice since 4.6.0 (2026-12-18)
+
+Written for someone who uses burnctl, not someone who reads its code. The
+commit-level record of the same work is the Session 62 entry above; this entry
+adds two repairs of its own (the setup wizard and `qa`, under Fixed).
+
+**Read this first — dollar figures saved before 4.6.1 used the old price
+table.** burnctl works out a cost when it scans a transcript and saves it. This
+release corrects and extends the price table, but it does not go back over what
+is already saved: neither `scan` nor `scan --reprocess` recalculates a stored
+cost. So totals that include sessions scanned before you upgraded mix old and
+new prices, and a before/after comparison that straddles the upgrade can move
+for that reason alone. Sessions scanned from 4.6.1 on use the new table.
+
+### Fixed
+
+- **The setup wizard asks once.** If you pressed Enter at the account-name
+  question, burnctl saved "Personal (Max)" — the same name an account has
+  before any setup — and so ran the wizard again on every start. The same
+  happened if you answered before any Claude Code session existed, and a
+  re-run with nothing typed replaced your answers with the defaults. A finished
+  wizard is now remembered. If you were stuck in this loop it will ask one
+  last time after you upgrade.
+  Why: the dashboard could not be started without answering again.
+  Files: `cli.py`, `tests/test_dashboard_start.py`.
+- **`burnctl qa` no longer reports a failed install (exit 2) on a new install
+  with nothing recorded yet.** Three of its checks read the dashboard on port 8080 and failed when it
+  simply was not running, or when nothing had been recorded yet. On an
+  installed copy those now show as notes telling you what to start. `qa` still
+  exits 1 while any check is only a note, as it always has; exit 2 is kept for
+  a real fault, including a dashboard that answers with an error.
+  Why: a first `qa` after `npm install` said the install was broken.
+  Files: `daily_qa.py`, `tests/test_qa_clean_install.py`.
+- **Prices.** `claude-fable-5-2` and seven other models that used to show as
+  unknown cost are priced; two cache-read prices that were wrong (Sonnet 5.5,
+  Mythos 5.1) are corrected; model names as Bedrock and other providers write
+  them are recognised. See the note at the top about figures already saved.
+- **A missing price no longer looks like a saving.** When burnctl cannot price
+  a request, reports now say "unknown" or mark a partial total with "?" instead
+  of quietly leaving it out, and a fix is no longer reported as confirmed when
+  one side of the comparison could not be priced (it says it cannot compare).
+- **The fix loop works from an npm install.** `fix start` crashed on Python
+  3.15; fix measurement read a database in whatever folder you were in; and
+  `fix apply` edited `~/.claude/CLAUDE.md` instead of the `CLAUDE.md` in your
+  project, because installed commands ran inside the package folder. Commands
+  now run in the folder you are in.
+- **burnctl opens the database you mean.** An empty placeholder file could hide
+  your real database, and a mistyped `BURNCTL_DB` silently fell back to
+  `~/.burnctl` and answered from there. It no longer falls back: you get the
+  database you named or none. A path that does not exist is reported as "no
+  data yet" without naming the path, and `scan` will create a new database
+  there; a file that exists but is not a burnctl database is refused by name.
+- **Starting the dashboard leaves other programs alone.** It used to stop every
+  `mcp_server.py` on the machine, including ones serving other projects. On a
+  first run it could also refuse to start as "already running", naming itself.
+- **Sessions that used sub-agents are counted properly.** Tool counts for a
+  session and its sub-agents had collapsed into one number, and waste detection
+  skipped every session that had delegated anything. Expect more floundering
+  and repeated-read findings than 4.6.0 showed, on sessions it used to pass
+  over. Tool counts already saved are not rewritten by upgrading.
+
+### Added
+
+- **`burnctl rerun-audit`** — finds sub-agent work that was run again after a
+  compaction, so you can see what was paid for twice.
+- Tests for the two repairs above.
+
+### Removed
+
+- Nothing.
+
+### Architecture Decisions
+
+- **"Has setup run?" is recorded, not inferred.** The wizard writes
+  `setup_completed` to the settings table when it finishes, and the first-run
+  check reads that before looking at the account name or the session count.
+  Why: both inferences are also true of a user who has finished setup.
+- **`qa` excuses only "nothing is listening" and "nothing recorded yet", and
+  only on an installed copy.** In a checkout the same results still fail, so
+  the maintainer's pre-publish gate is unchanged.
+  Why: the gate must not get easier to pass in order to make an install quiet.
+
+### Known Issues / Not Done
+
+- Saved dollar figures and saved tool counts from before 4.6.1 are not
+  recalculated (see the top of this entry and the Session 62 entry).
+- The dashboard was reported to show `v0.0.0`. It does not in an installed
+  4.6.0 or 4.6.1 package: `--version`, the page header and `/api/health` all
+  show the package version. `0.0.0` appears only when `package.json` is absent
+  beside the code, which npm never produces; the test harness's copy of the
+  shipped files is one such tree. Nothing was changed.
+- `qa` checks the published package (`npx burnctl@latest`), not the copy it
+  was run from, and expects the dashboard on port 8080 specifically.
+- `qa` still exits 2 once an install has scanned sessions: its two
+  `work-timeline` checks treat any real timeline printed from a temp folder as
+  a leak of the maintainer's data, which was true when the database lived
+  inside the package and is not since 4.6.0 moved it to `~/.burnctl`. Measured
+  on an installed 4.6.1 after one scan; not changed here.
+- Not published, not tagged, not merged: `fix/r461-release` is local.
+- Carried forward from Session 62: everything under its Known Issues.
