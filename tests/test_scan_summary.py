@@ -113,7 +113,10 @@ class ScanSummaryTests(unittest.TestCase):
             "[scanner] Skipped oversized content in 1 Claude Code file(s)",
             out,
         )
-        self.assertIn("run `burnctl doctor` for details", out)
+        # The line explains itself. It used to say "run `burnctl doctor` for
+        # details", and there is no such command.
+        self.assertIn("single lines over 1,000,000 bytes", out)
+        self.assertNotIn("doctor", out)
 
     def test_oversized_summary_silent_when_zero(self):
         # JSONL with only normal-sized lines → no guard trips.

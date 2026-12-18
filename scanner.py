@@ -1220,7 +1220,8 @@ def _scan_all_locked(account_filter=None):
     if _oversized_files:
         print(
             f"[scanner] Skipped oversized content in {len(_oversized_files)} "
-            f"Claude Code file(s) (run `burnctl doctor` for details)",
+            f"Claude Code file(s): single lines over {_MAX_LINE_BYTES:,} "
+            f"bytes; the rest of each file was scanned",
             file=sys.stderr,
         )
     return total_added
