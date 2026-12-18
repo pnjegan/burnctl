@@ -168,7 +168,7 @@ def _line(sid):
     }) + "\n"
 
 
-class EndToEnd(unittest.TestCase):
+class _Cli(unittest.TestCase):
     """cli.py in a subprocess, default ~/.burnctl/projects.json path."""
 
     def setUp(self):
@@ -217,6 +217,9 @@ class EndToEnd(unittest.TestCase):
         finally:
             con.close()
 
+
+class EndToEnd(_Cli):
+
     def test_an_all_other_database_groups_after_a_reprocess(self):
         self.cli("scan")
         self.assertEqual({SID_A: "Other", SID_B: "Other", SID_C: "Other"},
@@ -243,6 +246,24 @@ class EndToEnd(unittest.TestCase):
                          self.projects())
         self.assertIn("projects.json", out,
                       "an ignored file must be named, not dropped silently")
+
+
+class TheHintsPointAtTheFile(_Cli):
+    """What a user is told to do must be the thing that works for them."""
+
+    def test_show_other_names_the_json_file_not_config_py(self):
+        self.cli("scan")
+        out = self.cli("show-other")
+        self.assertIn(os.path.join(self.home, ".burnctl", "projects.json"), out)
+        self.assertIn("scan --reprocess", out)
+        self.assertNotIn("config.py", out)
+
+    def test_no_printed_line_in_cli_sends_a_user_to_config_py(self):
+        with open(os.path.join(REPO, "cli.py")) as fh:
+            bad = [f"cli.py:{n}: {line.strip()}"
+                   for n, line in enumerate(fh, 1)
+                   if "print(" in line and "config.py" in line]
+        self.assertEqual([], bad)
 
 
 class TheSuiteCannotSeeADevelopersFile(unittest.TestCase):

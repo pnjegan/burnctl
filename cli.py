@@ -438,7 +438,9 @@ def cmd_init(start_dashboard=True):
             for i, p in enumerate(projects, 1):
                 print(f"     {i}. {p['project']} ({p['sessions']} sessions)", flush=True)
             print("     These were auto-detected from your JSONL files.", flush=True)
-            print("     Add custom project names in config.py PROJECT_MAP", flush=True)
+            from db import user_projects_path
+            print(f"     Name your own projects in {user_projects_path()}", flush=True)
+            print("     (run 'burnctl show-other' to see what is unnamed)", flush=True)
         else:
             print("     No sessions found yet.", flush=True)
             print("     Run 'python3 cli.py scan' after using Claude Code.", flush=True)
@@ -958,7 +960,9 @@ def _read_session_id_from_jsonl(filepath):
 
 
 def cmd_scan_reprocess():
-    """Re-tag every tracked session using the current PROJECT_MAP.
+    """Re-tag every tracked session using the current project map: the
+    built-in one with the user's ~/.burnctl/projects.json merged over it
+    (db.get_project_map_config).
 
     Steps:
       1. Sync config.PROJECT_MAP → account_projects (so keyword edits land).
@@ -1053,7 +1057,7 @@ def cmd_scan_reprocess():
 
 def cmd_show_other():
     """List every source path currently tagged 'Other' so the user can see
-    what keywords need adding to PROJECT_MAP."""
+    what keywords need adding to ~/.burnctl/projects.json."""
     init_db()
     conn = get_conn()
     rows = conn.execute(
@@ -1077,8 +1081,14 @@ def cmd_show_other():
         display = path if len(path) <= 60 else "…" + path[-59:]
         print(f"  {display:<62} {n:>5} rows / {s:>3} sessions")
     print(f"  {'-' * 72}")
-    print("  Add folder keywords to PROJECT_MAP in config.py, then run:")
-    print("    python3 cli.py scan --reprocess")
+    from db import user_projects_path
+    path = user_projects_path()
+    state = "exists" if os.path.isfile(path) else "does not exist yet"
+    print("  To name these, map a keyword from each folder path to a project")
+    print(f"  name in {path} ({state}):")
+    print('    {"myproject": "MyProject", "client-a": "ClientWork"}')
+    print("  then run:")
+    print("    burnctl scan --reprocess")
     print()
 
 
