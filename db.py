@@ -1265,12 +1265,12 @@ def user_projects_path():
     return os.path.join(_user_home(), ".burnctl", "projects.json")
 
 
-def _warn_user_projects(path, reason):
+def _warn_user_projects(path, reason, what="ignoring"):
     """One line on stderr, once per process per (file, reason)."""
     if (path, reason) in _warned_user_projects:
         return
     _warned_user_projects.add((path, reason))
-    print(f"burnctl: ignoring {path}: {reason}", file=sys.stderr)
+    print(f"burnctl: {what} {path}: {reason}", file=sys.stderr)
 
 
 def load_user_projects():
@@ -1282,16 +1282,20 @@ def load_user_projects():
     the project name, or {"name": ..., "account": ...} to set the account as
     well. Keys starting with "_" are notes and are skipped.
 
-    Never raises: a scan must not stop because this file is wrong.
+    A scan must not stop because this file is wrong, so anything the JSON
+    parser can raise on it -- including RecursionError on absurd nesting -- is
+    reported and the file ignored. A leading UTF-8 byte-order mark, which
+    Windows editors add, is accepted.
     """
     path = user_projects_path()
     try:
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, "r", encoding="utf-8-sig") as fh:
             data = json.load(fh)
     except FileNotFoundError:
         return []
-    except (OSError, ValueError) as e:
-        _warn_user_projects(path, f"cannot read it as JSON ({e})")
+    except (OSError, ValueError, RecursionError) as e:
+        _warn_user_projects(
+            path, f"cannot read it as JSON ({type(e).__name__}: {e})"[:300])
         return []
     if not isinstance(data, dict):
         _warn_user_projects(path, "expected a JSON object of keyword: name")
@@ -1308,8 +1312,9 @@ def load_user_projects():
             if not (isinstance(account, str) and account.strip()):
                 account = None
         if not keyword or not isinstance(value, str) or not value.strip():
-            _warn_user_projects(path, f"skipping entry {key!r}: needs a "
-                                      "keyword and a project name")
+            _warn_user_projects(
+                path, f"{key!r} needs a keyword and a project name; "
+                      "the other entries are used", what="skipping one entry in")
             continue
         entries.append((keyword, value.strip(), account))
     return entries
@@ -1320,9 +1325,15 @@ def _overlay_user_projects(project_map):
 
     scanner.resolve_project returns the first project, in dict order, that
     has a matching keyword. The user's projects therefore go first, in the
-    order they first appear in the file, and the built-in ones follow
-    unchanged. A user keyword for a project the built-in map already has is
-    added to that project, which keeps its account unless the entry names one.
+    order they first appear in the file, and the built-in projects the file
+    does not name follow in their own order. A user keyword for a project the
+    built-in map already has is added to that project, which keeps its account
+    unless the entry names one -- and which therefore moves to the front with
+    all of its built-in keywords, ahead of built-in projects it used to follow.
+
+    Not checked: that a named account exists. An entry without one gets the
+    built-in project's account, else "personal_max", which is also what
+    scanner.resolve_project gives an unmatched folder.
     """
     entries = load_user_projects()
     if not entries:

@@ -144,6 +144,37 @@ class AFileThatCannotBeUsedChangesNothing(_UserFile):
                 self.write(bad)
                 self.assertEqual(want, self.current(rows))
 
+    def test_absurdly_nested_json_is_ignored_not_raised(self):
+        rows = [("work", "Beta", json.dumps(["beta"]))]
+        want = self.baseline(rows)
+        self.write("[" * 200000)
+        self.assertEqual(want, self.current(rows))
+
+    def test_a_byte_order_mark_is_accepted(self):
+        with open(self.path, "wb") as fh:
+            fh.write(b"\xef\xbb\xbf" + json.dumps({"alpha": "Alpha"}).encode())
+        self.assertIn("Alpha", self.current(()))
+
+    def test_a_skipped_entry_is_not_reported_as_the_whole_file_ignored(self):
+        import contextlib
+        import io
+        self.write({"n-%s" % os.path.basename(self.tmp): 5, "alpha": "Alpha"})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertIn("Alpha", self.current(()))
+        self.assertIn("skipping one entry in", err.getvalue())
+        self.assertNotIn("ignoring", err.getvalue())
+
+    def test_a_user_keyword_moves_a_built_in_project_to_the_front(self):
+        """Documented consequence, pinned so it cannot change unnoticed."""
+        rows = [("a", "First", json.dumps(["app"])),
+                ("a", "Second", json.dumps(["app-two"]))]
+        self.assertEqual("First", scanner.resolve_project(
+            "/x/app-two", self.current(rows))[0])
+        self.write({"zzz": "Second"})
+        self.assertEqual("Second", scanner.resolve_project(
+            "/x/app-two", self.current(rows))[0])
+
     def test_unusable_entries_are_skipped_and_the_rest_kept(self):
         self.write({"": "Empty", "n": 5, "o": {"account": "work"},
                     "alpha": "Alpha", "blank": "  "})
