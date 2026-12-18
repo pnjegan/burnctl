@@ -4639,3 +4639,170 @@ Packaging:
 - The published npm package is 4.5.9 until a human runs `npm publish`, so
   `brief`, `import-chats`, the fresh-install fixes and the shipped rate table
   reach users only at that point.
+
+## Session 62 - 2026-12-18 - F-series: seven repairs between 4.6.0 and the next release
+
+One entry for the whole series, as instructed: F1, F4A, F3A, F3B, F4B and F2
+were merged into `v5.0-session-1` on 2026-12-17 and 2026-12-18 without entries
+of their own, and F5 is added here on `fix/f5-waste-parent`. Each was built in
+its own worktree, red test before the fix, and reviewed by a reviewer that did
+not write it. Commit messages carry the detail; this is the index.
+
+### Fixed
+
+- **F1 — which database burnctl opens** (merge `60d460a`). An empty placeholder
+  database inside the package could mask the real one (`95927d0`); a database
+  could be written to on the way to being refused (`fe5687d`); and `$BURNCTL_DB`
+  had a second candidate, so a mistyped override silently answered from
+  `~/.burnctl` (`fbbe6e0`). An independent review found five further defects
+  (`85cbbb4`) and one guarantee was narrowed to what the resolver delivers
+  (`4d02c16`).
+  Why: every command's numbers depend on reading the database the user means.
+  Files: `db.py`, `burn_rate.py`, `tests/test_db_path_rungs.py`.
+- **F4A — the fix loop from a real install** (merge `ca1a723`, `a085b53`,
+  `838743d`). `fix start` died on Python 3.15 on an unescaped `%` in a help
+  string; `fix_measurement.py` opened its own cwd-relative database and ignored
+  `$BURNCTL_DB`; `waste` created a database when there was none; `qa` failed
+  every clean install on two checks, and the banned-strings gate scanned
+  nothing when installed under an ignored `node_modules`.
+  Why: the loop could not be run end to end by anyone who installed from npm.
+  Files: `cli.py`, `daily_qa.py`, `fix_measurement.py`, `package.json`,
+  `tools/check_banned_strings.py`, `tests/test_fix_loop_end_to_end.py`,
+  `tests/test_qa_clean_install.py`, `tests/test_db_path_rungs.py`.
+- **F3A — the price table against the official page** (merge `8f0b2bf`).
+  `claude-fable-5-2` and seven other listed models are priced, provider model
+  ids are read, Codex rows are labelled (`9024246`, `0cb4ea8`); two cache-read
+  prices that disagreed with the page are corrected (`94bdff5`); the
+  undocumented `apac` Bedrock prefix stays refused, and a test pins that
+  (`5cf3017`).
+  Why: a model missing from the table is stored as unknown cost, so gaps in the
+  table are gaps in the totals.
+  Files: `pricing.py`, `codex_scanner.py`, `tests/test_f3a_missing_prices.py`,
+  `tests/test_scanner_repricing.py`,
+  `tests/test_unpriced_is_unknown_not_sonnet.py`.
+- **F3B — an unknown cost no longer reads as a saving** (merge `ec83702`,
+  `100de27`, `035170a`). An unpriceable request is stored with `cost_usd` NULL
+  and `SUM()` skips it, so missing spend looked like less spend. Fix Tracker
+  now answers `cannot_compare`, the loop driver stops as `usd-unknown`, and
+  `realstory`, the story cards and `subagent-audit` print "unknown" or a
+  partial total marked "?". Results stored by older code are checked when read;
+  the database is not rewritten.
+  Why: a fix could be reported as confirmed on the strength of a missing price.
+  Files: `fix_tracker.py`, `fix_scoreboard.py`, `loop_driver.py`,
+  `subagent_audit.py`, `cli.py`, `db.py`, `tests/test_f3b_unknown_cost.py`.
+- **F4B — installed commands and dashboard start** (merge `e1e9e69`, `5ff3f69`,
+  `c0e196b`, `9d0a428`). The launcher ran every subcommand with the package
+  folder as its cwd, so `fix apply` edited `~/.claude/CLAUDE.md` instead of the
+  project's file; dashboard start SIGKILLed every `mcp_server.py` on the
+  machine; and the first-run wizard started a second dashboard that refused
+  itself, or asked its questions twice.
+  Why: an installed burnctl acted on the wrong files and on other processes.
+  Files: `bin/burnctl.js`, `cli.py`, `burn_rate.py`,
+  `tests/test_installed_cwd.py`, `tests/test_dashboard_start.py`,
+  `tests/test_fresh_env_commands.py`, `tests/test_db_path_rungs.py`.
+- **F2 — tool counts and prompt quality per transcript** (merge `ce5d52c`,
+  `6418504`, `32c1542`, `b528fe0`, `f7d5910`). A sub-agent transcript carries
+  its parent's `session_id`, and the scanner wrote each file's counts with
+  `WHERE session_id = ?`, so every sibling took the last file's values: all 16
+  session ids that spanned more than one transcript had collapsed to a single
+  `tool_call_count`. The writer is now keyed on `(session_id, source_path)`,
+  and the readers that relied on the collapse (`analyzer.py`, the read-ratio
+  insight) were corrected with it.
+  Why: sub-agent and parent tool use were indistinguishable in every report.
+  Files: `scanner.py`, `analyzer.py`, `insights.py`,
+  `tests/test_identity_attribution.py`, `tests/_f2_scan_driver.py`.
+- **F5 — waste detection skipped every parent that spawned a sub-agent** (this
+  branch). `detect_all()` decided "is this a sub-agent?" with
+  `MAX(is_subagent) ... WHERE session_id = ?`. Because the id is shared, that
+  was 1 for the parent's own transcript, so no floundering or repeated-reads
+  finding could be written for a session that delegated anything. The lookup is
+  now keyed on `(session_id, source_path)`, which also makes the cost a
+  parent's redundant calls are a fraction of the parent's own, not the parent
+  plus its sub-agents. Rows whose `source_path` is NULL or empty fall back to
+  the session id's unattributed rows, so data from before the column was
+  recorded is not dropped. Sub-agent transcripts are still not analysed.
+  Why: F2's review named this as the same reader collapse, deferred
+  (`f7d5910`). On a disposable copy of a repaired database, a full detection
+  pass went from 13 to 22 floundering and 5 to 11 repeated-reads findings; 15
+  of the 33 are on parents that had sub-agents, where the old code found 0 of
+  22 such sessions in the window. No finding the old code produced was lost.
+  Files: `waste_patterns.py`, `tests/test_waste_parent_transcript.py`.
+
+### Added
+
+- `tests/test_waste_parent_transcript.py` — six tests. Two fail on the old
+  code, both because the parent is skipped; the second also pins the cost
+  keying, which the old code never reached (the reviewer confirmed it fails
+  alone when only the cost is summed over the bare session id); four are
+  controls that pass before and after (sub-agent still not analysed, sub-agent
+  -only waste yields nothing, a lone session keeps its numbers, rows without a
+  `source_path` are still detected). Every run is a subprocess with
+  `BURNCTL_DB` set to a file in the test's own temp directory.
+  Why: red before green, and the controls keep the fix from widening.
+
+### Removed
+
+- Nothing.
+
+### Architecture Decisions
+
+- **`session_id` is not a transcript key.** It names a parent and all of its
+  sub-agents. Anything that reads or writes per transcript uses
+  `(session_id, source_path)`. F2 applied this to the scanner's writes and two
+  readers; F5 applies it to waste detection.
+  Why: the format is Claude Code's and will not change to suit burnctl.
+- **Repairs to stored data are made on a copy.** The stored rows F2 describes
+  were repaired by scanning a copy of the database with the fixed code, outside
+  the repository; the live database was not written and the copy was not
+  swapped in. On that copy: 12,847 rows before, none of them changed in cost,
+  tokens, model or request id; 16 of 16 collapsed session ids before, 0 of 24
+  after; no row with an unknown price.
+  Why: whether to replace the live database is the owner's decision.
+
+### Verification
+
+- F5 red: the two new tests fail on `ce5d52c` (`2 failed, 4 passed`), and fail
+  again when the original `waste_patterns.py` is put back under the finished
+  test file. Green with the fix: `6 passed`.
+- Full suite on this branch, run once: 549 passed, 1 failed, 1 skipped. The
+  baseline at `ce5d52c` was 543 passed, 1 failed, 1 skipped; the difference is
+  the six new tests. The failure is the known one,
+  `tests/test_unusable_db_one_path_form.py`, whose path mask expects `/tmp/`
+  and gets macOS's `/private/var/folders/...`; it is unchanged by this series.
+- Independent review of F5: ACCEPT, with the non-blocking defects listed under
+  Known Issues. The reviewer did not run the full suite and could not check
+  the figures measured on the database copy.
+
+### Known Issues / Not Done
+
+- **The repaired copy is not live.** Until the owner swaps it in, or runs a
+  scan with this code against the live database, stored tool counts there
+  remain collapsed and no rows after 2026-12-12 are present.
+- **Mis-flagged agent transcripts still collide.** Transcripts stored directly
+  under `ssh-<uuid>/` rather than `/subagents/` are flagged `is_subagent = 0`
+  (recorded under F2). They share their parent's `session_id`, and
+  `waste_events` is unique on `(session_id, pattern_type)`, so such a
+  transcript and its parent write the same row and the later file wins. With
+  F5 the figure written is that transcript's own cost rather than the whole
+  session's; two sessions on the copy are affected. The fault is
+  `_parse_subagent_info`'s `/subagents/` predicate, untouched here.
+- **Other `WHERE session_id = ?` readers in `waste_patterns.py` are
+  unchanged** (cost outlier, deep-no-compact, bad-compact, the overlap cap).
+  They report per session id by design; whether any should be per transcript
+  has not been examined.
+- **F5, from the independent review (accepted; these are not fixed):**
+  - A transcript whose rows are stored under a different spelling of its path
+    than `scan_state.file_path` holds (a re-pointed or symlinked data path, a
+    database moved to another home) matches nothing and is skipped without a
+    message, including lone sessions the old code handled. The reviewer
+    reproduced it. F2's writer depends on the same string equality and warns
+    on stderr; F5 does not warn.
+  - An ordinary incremental run does not revisit transcripts that have not
+    grown, so on a database that has run detection before, the parents the old
+    code skipped appear only when their file grows or `last_waste_scan` is
+    cleared. The 13 to 22 and 5 to 11 figures above are a full pass.
+  - A transcript with both path-bearing rows and NULL/empty-path rows is costed
+    from the path-bearing rows only. Not tested; frequency in real data not
+    measured.
+- **F5 is committed locally on `fix/f5-waste-parent` and not merged.**
+- Carried forward from v4.6.0: the `v4.6.0` git tag is still a human action.

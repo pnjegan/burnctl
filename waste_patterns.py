@@ -533,6 +533,17 @@ def _detect_cost_anomalies(conn):
     return flags, insufficient_baseline
 
 
+# One transcript's rows. Callers append the source_path predicate.
+_TRANSCRIPT_INFO_SQL = (
+    "SELECT project, account, "
+    "       COALESCE(SUM(cost_usd), 0) AS cost, "
+    "       COUNT(*) AS turns, "
+    "       MAX(is_subagent) AS is_sub, "
+    "       MAX(timestamp) AS t1 "
+    "FROM sessions WHERE session_id = ? "
+)
+
+
 def detect_all(conn=None):
     """Run every detector against the latest scan and refresh waste_events.
 
@@ -572,21 +583,31 @@ def detect_all(conn=None):
             continue
 
         # Look up project/account/cost from sessions table. Exclude
-        # subagent sessions — their waste belongs to the parent's
+        # subagent transcripts — their waste belongs to the parent's
         # accounting, not the project they happen to be running under.
+        #
+        # Keyed on (session_id, source_path), not session_id alone: a
+        # sub-agent JSONL carries its PARENT's session_id, so the bare key
+        # spans the parent and every sub-agent under it. MAX(is_subagent)
+        # over that was 1 for the parent's own transcript, which skipped
+        # every session that had delegated anything; SUM(cost_usd) over it
+        # would have charged the parent's redundant calls against the
+        # sub-agents' spend as well.
         info = conn.execute(
-            "SELECT project, account, "
-            "       COALESCE(SUM(cost_usd), 0) AS cost, "
-            "       COUNT(*) AS turns, "
-            "       MAX(is_subagent) AS is_sub, "
-            "       MAX(timestamp) AS t1 "
-            "FROM sessions WHERE session_id = ?",
-            (sid,),
+            _TRANSCRIPT_INFO_SQL + "AND source_path = ?", (sid, filepath),
         ).fetchone()
+        if not info or not info["project"]:
+            # No row names this transcript. Rows written before source_path
+            # was recorded carry NULL/'' there; fall back to those, and only
+            # those — never to a sibling transcript's rows.
+            info = conn.execute(
+                _TRANSCRIPT_INFO_SQL
+                + "AND (source_path IS NULL OR source_path = '')", (sid,),
+            ).fetchone()
         if not info or not info["project"]:
             continue
         if info["is_sub"] == 1:
-            continue  # subagent session — skip
+            continue  # subagent transcript — skip
         if (info["t1"] or 0) < window_cutoff:
             continue  # inactive >WASTE_WINDOW_DAYS — history, not current waste
         project, account = info["project"], info["account"]
