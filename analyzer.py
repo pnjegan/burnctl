@@ -773,19 +773,66 @@ def subagent_intelligence(conn, account="all"):
         where += " AND account=?"
         params.append(acct_filter)
 
+    # Aggregate PER TRANSCRIPT first, then per session. A sub-agent's counts are
+    # denormalised onto every turn row of its own transcript, so collapsing ONE
+    # transcript needs MAX() -- but a session_id covers a parent and ALL of its
+    # sub-agents, because Claude Code writes the parent UUID into every
+    # sub-agent transcript. Collapsing the SESSION with MAX() therefore reported
+    # the single largest agent as if it were the whole group, while SUM()ming
+    # every agent's cost into the same row.
+    #
+    # This was invisible while the scanner's writer stayed unqualified: siblings
+    # carried one identical (wrong) value, so the max WAS the value. Repairing
+    # the writer makes siblings genuinely different and exposes it. Measured on
+    # a repaired copy of the production database: across the 9 sub-agent
+    # session_ids spanning more than one transcript this reported 640 tool calls
+    # against a true 1,764, and one session with 11 sub-agents reported 110
+    # against 679 while attributing all 11 agents' $65.54 to that one figure.
+    #
+    # max_output_tokens stays a MAX: a peak across agents is still a peak.
+    # prompt_quality takes the WORST verdict, not the alphabetical one. Two real
+    # failures, neither involving NULL -- SQLite's MAX() IGNORES NULLs, so a NULL
+    # sibling never masked anything (an earlier comment here said it did):
+    #   * the literal string 'unknown', which compute_prompt_quality_for_session
+    #     returns for a missing prompt, sorts ABOVE 'unbounded', so one
+    #     prompt-less agent hid a genuinely unbounded sibling;
+    #   * 'scoped' sorts above 'balanced', inverting those two outright.
+    # On current data only the inversion is live (no 'unknown' values stored):
+    # it reclassifies one session scoped -> balanced.
     rows = conn.execute(
-        "SELECT session_id, project, "
+        "WITH per_transcript AS ("
+        "  SELECT session_id, project, source_path, "
+        "         SUM(cost_usd) AS cost_usd, "
+        "         COUNT(*) AS turns, "
+        "         MAX(tool_call_count) AS tool_call_count, "
+        "         MAX(bash_count) AS bash_count, "
+        "         MAX(read_count) AS read_count, "
+        "         MAX(write_count) AS write_count, "
+        "         MAX(grep_count) AS grep_count, "
+        "         MAX(mcp_count) AS mcp_count, "
+        "         MAX(max_output_tokens) AS max_output_tokens, "
+        "         MIN(CASE prompt_quality WHEN 'unbounded' THEN 1 "
+        "                                 WHEN 'balanced'  THEN 2 "
+        "                                 WHEN 'scoped'    THEN 3 "
+        "                                 ELSE 4 END) AS pq_rank "
+        "  FROM sessions WHERE " + where + " "
+        "  GROUP BY session_id, source_path"
+        ") "
+        "SELECT session_id, MAX(project) AS project, "
         "       SUM(cost_usd) AS cost_usd, "
-        "       COUNT(*) AS turns, "
-        "       MAX(tool_call_count) AS tool_call_count, "
-        "       MAX(bash_count) AS bash_count, "
-        "       MAX(read_count) AS read_count, "
-        "       MAX(write_count) AS write_count, "
-        "       MAX(grep_count) AS grep_count, "
-        "       MAX(mcp_count) AS mcp_count, "
+        "       SUM(turns) AS turns, "
+        "       SUM(tool_call_count) AS tool_call_count, "
+        "       SUM(bash_count) AS bash_count, "
+        "       SUM(read_count) AS read_count, "
+        "       SUM(write_count) AS write_count, "
+        "       SUM(grep_count) AS grep_count, "
+        "       SUM(mcp_count) AS mcp_count, "
         "       MAX(max_output_tokens) AS max_output_tokens, "
-        "       MAX(prompt_quality) AS prompt_quality "
-        "FROM sessions WHERE " + where + " "
+        "       CASE MIN(pq_rank) WHEN 1 THEN 'unbounded' "
+        "                         WHEN 2 THEN 'balanced' "
+        "                         WHEN 3 THEN 'scoped' "
+        "                         ELSE 'unknown' END AS prompt_quality "
+        "FROM per_transcript "
         "GROUP BY session_id "
         "ORDER BY cost_usd DESC",
         params,

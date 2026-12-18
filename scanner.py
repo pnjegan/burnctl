@@ -931,19 +931,50 @@ def classify_session_tools(messages):
     return counts
 
 
-def update_session_tool_classification(conn, session_id, counts):
-    """Write session-aggregate tool counts to every turn row for this session.
-    Same value repeated on each turn — analyzer.subagent_intelligence() uses
-    MAX() to collapse back to one value per session."""
-    conn.execute(
+def update_session_tool_classification(conn, session_id, counts, source_path):
+    """Write one TRANSCRIPT's tool counts to that transcript's rows.
+
+    Same value repeated on each turn of that transcript — analyzer.
+    subagent_intelligence() uses MAX() to collapse back to one value.
+
+    Qualified by (session_id, source_path), and source_path is not optional.
+    session_id alone does NOT identify an agent: sub-agent JSONL files write the
+    PARENT session's UUID into their own sessionId field (see _parse_subagent_info
+    — that is Claude Code's format, not a scanner bug), so a parent and every
+    sub-agent beneath it share one session_id and are distinguished only by which
+    file they came from. The caller computes these counts from ONE file, so
+    `WHERE session_id=?` alone wrote each file's counts over all of its siblings'
+    and whichever file the loop reached last won.
+
+    Measured in the stored data before this change: of 16 session_ids spanning
+    more than one transcript, all 16 had collapsed to a single tool_call_count
+    and none kept per-transcript values; 7,184 of 12,847 rows sat in them.
+
+    source_path is the right qualifier rather than request_id because 35,636
+    historical rows (33.2%) have no request_id at all, and that count is frozen —
+    identical in the Nov-16 and Dec-3 databases — so the repair has to work
+    without it. scan_jsonl_file stores source_path = the transcript path, which
+    is exactly what the caller is iterating.
+    """
+    cur = conn.execute(
         "UPDATE sessions SET "
         "  tool_call_count=?, bash_count=?, read_count=?, write_count=?, "
         "  grep_count=?, mcp_count=?, max_output_tokens=? "
-        "WHERE session_id=?",
+        "WHERE session_id=? AND source_path=?",
         (counts["tool_call_count"], counts["bash_count"], counts["read_count"],
          counts["write_count"], counts["grep_count"], counts["mcp_count"],
-         counts["max_output_tokens"], session_id),
+         counts["max_output_tokens"], session_id, source_path),
     )
+    if cur.rowcount == 0:
+        # Say so rather than vanish. Keying on session_id alone always matched
+        # SOMETHING; the composite needs the path string to agree with what
+        # scan_jsonl_file stored. If data_paths is ever re-pointed at a symlink
+        # or a ~-expanded spelling, scan_state repopulates under the new form
+        # while historical rows keep the old one, and this write would silently
+        # land nowhere. Writing a wrong value used to be the failure mode;
+        # writing none must not be a quiet one.
+        print(f"[scanner] no rows matched for tool classification: "
+              f"{session_id[:12]} @ {source_path}", file=sys.stderr)
 
 
 def scan_lifecycle_events(conn):
@@ -975,15 +1006,22 @@ def scan_lifecycle_events(conn):
             # v3.1 — also collect tool classification for this session
             try:
                 counts = classify_session_tools(msgs)
-                update_session_tool_classification(conn, sid, counts)
+                update_session_tool_classification(conn, sid, counts, filepath)
             except Exception as e:
                 print(f"[scanner] tool classification error for {sid[:12]}: {e}",
                       file=sys.stderr)
             # v3.2 — sub-agent prompt quality (only for sub-agent sessions)
             try:
+                # Ask about THIS transcript, not about an arbitrary sibling.
+                # `WHERE session_id=? LIMIT 1` answered "is this a sub-agent?"
+                # from whichever row came first among the parent and its
+                # children: with the parent first the answer was "no" and the
+                # real sub-agent was skipped entirely, and when a child came
+                # first its verdict was then written across the parent too.
                 is_sa_row = conn.execute(
                     "SELECT is_subagent, source_path FROM sessions "
-                    "WHERE session_id=? LIMIT 1", (sid,)
+                    "WHERE session_id=? AND source_path=? LIMIT 1",
+                    (sid, filepath)
                 ).fetchone()
                 if is_sa_row and is_sa_row["is_subagent"]:
                     pq = compute_prompt_quality_for_session(
@@ -992,7 +1030,8 @@ def scan_lifecycle_events(conn):
                     if pq is not None:
                         conn.execute(
                             "UPDATE sessions SET prompt_quality=? "
-                            "WHERE session_id=?", (pq, sid)
+                            "WHERE session_id=? AND source_path=?",
+                            (pq, sid, filepath)
                         )
             except Exception as e:
                 print(f"[scanner] prompt quality error for {sid[:12]}: {e}",

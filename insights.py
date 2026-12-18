@@ -628,12 +628,35 @@ def generate_insights(conn=None):
     try:
         from scanner import extract_subagent_prompt, score_prompt_quality
         rows = conn.execute(
-            "WITH sa_costs AS ("
-            "  SELECT session_id, project, account, SUM(cost_usd) AS cost, "
-            "         MAX(prompt_quality) AS pq, MAX(source_path) AS source_path "
-            "  FROM sessions WHERE is_subagent=1 "
-            "    AND timestamp > ? "
-            "  GROUP BY session_id"
+            # pq is the WORST verdict across the session's sub-agents, not the
+            # alphabetical MAX. NULL was never the problem -- SQLite's MAX()
+            # ignores NULLs. The real inversions: the literal 'unknown' sorts
+            # above 'unbounded', so one prompt-less agent hid a genuinely
+            # unbounded sibling; and 'scoped' sorts above 'balanced'. The
+            # rule below keys on pq='unbounded', so it simply never fired for a
+            # mixed session. The worst-ranked agent supplies source_path, via the
+            # rank||path min-by trick, so the finding names the transcript it is
+            # actually about rather than whichever path sorted highest.
+            "WITH per_tx AS ("
+            "  SELECT session_id, project, account, source_path, "
+            "         SUM(cost_usd) AS cost, "
+            "         MIN(CASE prompt_quality WHEN 'unbounded' THEN 1 "
+            "                                 WHEN 'balanced'  THEN 2 "
+            "                                 WHEN 'scoped'    THEN 3 "
+            "                                 ELSE 4 END) AS pq_rank "
+            "  FROM sessions WHERE is_subagent=1 AND timestamp > ? "
+            "  GROUP BY session_id, source_path"
+            "), sa_costs AS ("
+            "  SELECT session_id, MAX(project) AS project, MAX(account) AS account, "
+            "         SUM(cost) AS cost, "
+            "         CASE MIN(pq_rank) WHEN 1 THEN 'unbounded' "
+            "                           WHEN 2 THEN 'balanced' "
+            "                           WHEN 3 THEN 'scoped' "
+            "                           ELSE 'unknown' END AS pq, "
+            "         substr(MIN(printf('%d|%s', pq_rank, source_path)), "
+            "                instr(MIN(printf('%d|%s', pq_rank, source_path)), '|') + 1) "
+            "           AS source_path "
+            "  FROM per_tx GROUP BY session_id"
             "), project_avg AS ("
             "  SELECT project, AVG(cost) AS avg_cost FROM sa_costs GROUP BY project"
             ") "
@@ -682,13 +705,28 @@ def generate_insights(conn=None):
     # turn row, so collapse to session granularity first via a CTE.
     try:
         rows = conn.execute(
+            # Per TRANSCRIPT, not per session_id. Two reasons, both from the
+            # shared-UUID format (a parent and its sub-agents share one
+            # session_id, differing only by source_path):
+            #   * MAX(tc) and MAX(rc) could come from DIFFERENT transcripts,
+            #     making read_ratio a ratio of two unrelated agents.
+            #   * MAX(is_subagent) is 1 for any parent that ever spawned one,
+            #     so `WHERE sa = 0` silently dropped every such parent from the
+            #     read-ratio population instead of just its children.
             "WITH sess AS ("
-            "  SELECT session_id, project, account,"
+            "  SELECT session_id, source_path, project, account,"
             "         MAX(tool_call_count) AS tc, MAX(read_count) AS rc,"
             "         MAX(is_subagent) AS sa"
-            "  FROM sessions GROUP BY session_id"
+            "  FROM sessions GROUP BY session_id, source_path"
             ") "
-            "SELECT project, account, COUNT(*) AS sessions,"
+            # The ratio averages over TRANSCRIPTS (above), but `sessions` must
+            # stay in session units: the emitted message says "sessions average
+            # N Read calls", est_tokens multiplies it by 6.9K, and
+            # `HAVING sessions > 3` gates on it. COUNT(*) here would count
+            # transcripts -- inflating the estimate, and counting the six
+            # misclassified ssh-<uuid>/agent-*.jsonl files as sessions of their
+            # own rather than folding them into their parent.
+            "SELECT project, account, COUNT(DISTINCT session_id) AS sessions,"
             "       AVG(rc) AS avg_reads, AVG(tc) AS avg_tools,"
             "       AVG(CAST(rc AS FLOAT) / NULLIF(tc, 0)) AS read_ratio "
             "FROM sess "
