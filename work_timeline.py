@@ -454,9 +454,9 @@ def run_work_timeline(days=1):
             "\nwork-timeline: browser sync data is too sparse to build a cross-surface timeline.\n"
             f"  claude_ai_snapshots rows: {snap_count}  (need >= 5)\n"
             f"  sessions rows: {sess_count}\n"
-            "\nTo unlock the full timeline, run the mac-sync daemon on the machine with"
-            "\nthe claude.ai browser session:"
-            "\n  burnctl sync-daemon --start"
+            "\nThe full timeline needs claude.ai browser tracking data. To see whether"
+            "\nbrowser tracking is set up on this machine:"
+            "\n  burnctl claude-ai"
         )
         if sess_count > 0:
             print("\nCC-only view (no browser overlay):")
