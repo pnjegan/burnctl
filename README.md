@@ -226,7 +226,8 @@ burnctl backup          # hot-copy DB + JSON fixes export
 ### Naming your projects
 
 Sessions are grouped by the folder Claude Code ran in. Anything burnctl cannot
-name is grouped as `Other`; `burnctl show-other` lists those folders. To name
+name is grouped as `Other`; `burnctl show-other` lists the transcript files
+behind them, whose paths contain the folder name. To name
 them, create `~/.burnctl/projects.json`, mapping a piece of the folder path to
 a project name:
 
@@ -234,7 +235,9 @@ a project name:
 {"myproject": "MyProject", "client-a": "ClientWork"}
 ```
 
-then run `burnctl scan --reprocess` to regroup what is already stored. Keywords
+then run `burnctl scan --reprocess` to regroup what is already stored, for
+transcripts that are still on disk. Sessions whose transcript has been deleted
+keep the group they had. Keywords
 match anywhere in the path, in any letter case, and projects are checked in the
 order they first appear in the file. Nothing inside the installed package needs
 editing.
@@ -306,7 +309,7 @@ one-line burn-rate readout (`⚡ t/min | $/hr | 5hr | Loop`).
 ## Privacy
 
 **Local-only setup (most users):**
-Nothing leaves your machine. burnctl reads files from `~/.claude/projects/`, stores analysis in a local SQLite database at `~/.burnctl/data/usage.db` (an install that already has a populated `data/usage.db` inside the package keeps using it; `BURNCTL_DB=/absolute/path` overrides both), and serves a dashboard on localhost. Outbound network traffic is limited to npm version checks.
+Nothing leaves your machine. burnctl reads files from `~/.claude/projects/`, stores analysis in a local SQLite database at `~/.burnctl/data/usage.db` (an install that already has a `data/usage.db` inside the package keeps using it, unless that file is an empty placeholder; `BURNCTL_DB=/absolute/path` overrides both), and serves a dashboard on localhost. Outbound network traffic is limited to npm version checks.
 
 **Remote compute setup:**
 Your JSONL data stays on your remote. If you run `oauth_sync.py` or `mac-sync.py` (see Special Note above), those tools push claude.ai session data from your laptop to your remote burnctl instance. This is the only data that crosses machines, and only when you opt into running the sync tool.
@@ -339,11 +342,11 @@ burnctl looks at `/mnt/c/Users/<username>/AppData/Roaming/Claude/projects/`.
 Confirm the path with `ls /mnt/c/Users/`.
 
 **Upgrading from `@jeganwrites/claudash` 3.x**
-- Existing DB at `data/usage.db` keeps working unchanged, as long as it holds
-  data; a new database is created at `~/.burnctl/data/usage.db`
+- Existing DB at `data/usage.db` keeps working unchanged, unless it is an
+  empty placeholder with no tables; a new database is created at `~/.burnctl/data/usage.db`
 - Env vars: `BURNCTL_HOST`, `BURNCTL_PORT`, `BURNCTL_BACKUP_DIR`,
   `BURNCTL_DB` (absolute path to the database), `BURNCTL_PROJECTS` (path to the
-  project-name file below)
+  project-name file, see "Naming your projects")
   (legacy `BURNCTL_VPS_IP` / `BURNCTL_VPS_PORT` and `CLAUDASH_*`
   variants still honored)
 - `/tmp/claudash.pid` → `/tmp/burnctl.pid` — kill the old daemon if it's still running

@@ -40,10 +40,14 @@ really is: stage23? recovery/2026-12-05?") does not hold:
   > - `recovery/2026-12-05` is the branch checked out in the server's working
   >   copy, HEAD `119307a`.
   >
-  > Neither was ever pushed to GitHub, which still has four branches and no
-  > `stage23`. Evidence: `docs/audits/BURNCTL-MISSING-FEATURES.md` §0 and
-  > `docs/audits/BURNCTL-RECOVERY-ADDENDUM-2026-12-16.md` §1.1, which names this
-  > line as the place the negative was first recorded.
+  > GitHub had four branches and no `stage23` when last measured, on
+  > 2026-12-16; it was not re-queried for this note. The audits say `stage23`
+  > was never pushed there; for `recovery/2026-12-05` that is an inference from
+  > where it was found. Evidence: `docs/audits/BURNCTL-MISSING-FEATURES.md` §0,
+  > which says this document's line 27 "had already recorded the same
+  > negative", and `docs/audits/BURNCTL-RECOVERY-ADDENDUM-2026-12-16.md` §1.1.
+  > `docs/audits/` is gitignored, so both files exist on the maintainer's
+  > machine and not in this repository.
   >
   > What still holds: `4de9515` is the only commit whose subject is
   > `Release 4.6.0`, and the 4.6.0 code is the commits beneath it on this
