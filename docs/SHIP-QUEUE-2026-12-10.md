@@ -29,6 +29,28 @@ really is: stage23? recovery/2026-12-05?") does not hold:
   `release/v4.5.8` (`f953b0f`), `debt-loop-2026-07-18` (`743b2d1`).
   `git for-each-ref | grep -Ei 'stage23|recovery'` → no matches.
 
+  > **Correction, 2026-12-18.** The bullet above is wrong as written. The
+  > command and its output are accurate, but they searched one fresh clone of
+  > GitHub `origin`, and "do not exist" was stated about the world. Both
+  > branches exist elsewhere:
+  >
+  > - `stage23` is `refs/heads/stage23 → 26b2736` in the server's bare repo
+  >   `/srv/repos/burnctl.git`, and in the preserved bundles. It carries the
+  >   `agents` and `capture-check` work of 2026-10-12/13.
+  > - `recovery/2026-12-05` is the branch checked out in the server's working
+  >   copy, HEAD `119307a`.
+  >
+  > Neither was ever pushed to GitHub, which still has four branches and no
+  > `stage23`. Evidence: `docs/audits/BURNCTL-MISSING-FEATURES.md` §0 and
+  > `docs/audits/BURNCTL-RECOVERY-ADDENDUM-2026-12-16.md` §1.1, which names this
+  > line as the place the negative was first recorded.
+  >
+  > What still holds: `4de9515` is the only commit whose subject is
+  > `Release 4.6.0`, and the 4.6.0 code is the commits beneath it on this
+  > branch. What does not hold is the closing sentence of this section,
+  > "Nothing is missing or stranded on another branch": the `stage23` work is
+  > on no branch GitHub has, and is not part of 4.6.0.
+
 What is true is the narrower thing the commit says about itself:
 
 > INCOMPLETE as a release commit: it does not carry the version string. […]
