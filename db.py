@@ -1230,7 +1230,7 @@ def get_project_map_config(conn=None):
 
     if not rows:
         from config import PROJECT_MAP
-        return dict(PROJECT_MAP)
+        return _overlay_user_projects(dict(PROJECT_MAP))
 
     result = {}
     for r in rows:
@@ -1243,7 +1243,111 @@ def get_project_map_config(conn=None):
             "keywords": keywords,
             "account": r["account_id"],
         }
-    return result
+    return _overlay_user_projects(result)
+
+
+# ── User project map (~/.burnctl/projects.json) ──
+#
+# config.PROJECT_MAP lives inside the installed package: an upgrade replaces
+# it, and nobody who installed from npm should be editing it. This file is the
+# supported way to name projects. It is read on every call, never written
+# here, and never copied into account_projects -- deleting the file undoes it.
+
+_DEFAULT_PROJECT_ACCOUNT = "personal_max"   # scanner.resolve_project's fallback
+_warned_user_projects = set()
+
+
+def user_projects_path():
+    """$BURNCTL_PROJECTS if set, else ~/.burnctl/projects.json."""
+    env = (os.environ.get("BURNCTL_PROJECTS") or "").strip()
+    if env:
+        return os.path.expanduser(env)
+    return os.path.join(_user_home(), ".burnctl", "projects.json")
+
+
+def _warn_user_projects(path, reason):
+    """One line on stderr, once per process per (file, reason)."""
+    if (path, reason) in _warned_user_projects:
+        return
+    _warned_user_projects.add((path, reason))
+    print(f"burnctl: ignoring {path}: {reason}", file=sys.stderr)
+
+
+def load_user_projects():
+    """The user's keyword map as [(keyword, project_name, account_or_None)],
+    in file order. [] when the file is absent or cannot be used.
+
+    The file is one JSON object. Each key is a keyword -- a substring of the
+    transcript's folder path, matched case-insensitively -- and each value is
+    the project name, or {"name": ..., "account": ...} to set the account as
+    well. Keys starting with "_" are notes and are skipped.
+
+    Never raises: a scan must not stop because this file is wrong.
+    """
+    path = user_projects_path()
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        _warn_user_projects(path, f"cannot read it as JSON ({e})")
+        return []
+    if not isinstance(data, dict):
+        _warn_user_projects(path, "expected a JSON object of keyword: name")
+        return []
+    entries = []
+    for key, value in data.items():
+        if not isinstance(key, str) or key.startswith("_"):
+            continue
+        keyword = key.strip().lower()
+        account = None
+        if isinstance(value, dict):
+            account = value.get("account")
+            value = value.get("name")
+            if not (isinstance(account, str) and account.strip()):
+                account = None
+        if not keyword or not isinstance(value, str) or not value.strip():
+            _warn_user_projects(path, f"skipping entry {key!r}: needs a "
+                                      "keyword and a project name")
+            continue
+        entries.append((keyword, value.strip(), account))
+    return entries
+
+
+def _overlay_user_projects(project_map):
+    """`project_map` with the user's file merged over it.
+
+    scanner.resolve_project returns the first project, in dict order, that
+    has a matching keyword. The user's projects therefore go first, in the
+    order they first appear in the file, and the built-in ones follow
+    unchanged. A user keyword for a project the built-in map already has is
+    added to that project, which keeps its account unless the entry names one.
+    """
+    entries = load_user_projects()
+    if not entries:
+        return project_map
+    merged = {}
+    for keyword, name, account in entries:
+        info = merged.get(name)
+        if info is None:
+            builtin = project_map.get(name) or {}
+            info = merged[name] = {
+                "keywords": [],
+                "account": builtin.get("account") or _DEFAULT_PROJECT_ACCOUNT,
+            }
+        if account:
+            info["account"] = account
+        if keyword not in info["keywords"]:
+            info["keywords"].append(keyword)
+    for name, info in project_map.items():
+        if name in merged:
+            merged[name]["keywords"] += [
+                k for k in info.get("keywords", [])
+                if k not in merged[name]["keywords"]]
+        else:
+            merged[name] = info
+    return merged
 
 
 # ── Account CRUD ──
