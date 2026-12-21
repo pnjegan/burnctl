@@ -233,11 +233,16 @@ def _run_dashboard(port=8080, no_browser=False, skip_init=False):
     db_mb = get_db_size_mb()
     accounts = get_accounts_config(conn)
 
-    # First-run detection: no sessions or only default account label
+    # First-run detection: no sessions or only default account label. Neither
+    # says the wizard has not run -- its own defaults save "Personal (Max)",
+    # and it can be answered before any session exists -- so a finished wizard
+    # records that it finished (cmd_init) and is not started again from here.
     accounts_customized = any(
         v.get("label") != "Personal (Max)" for v in accounts.values()
     )
-    if not skip_init and (total == 0 or (len(accounts) <= 1 and not accounts_customized)):
+    setup_done = get_setting(conn, SETUP_COMPLETED_KEY) == "1"
+    if not skip_init and not setup_done and (
+            total == 0 or (len(accounts) <= 1 and not accounts_customized)):
         conn.close()
         print("First run detected. Running setup wizard...", flush=True)
         print("(Skip with: python3 cli.py dashboard --skip-init)", flush=True)
@@ -296,6 +301,8 @@ def _run_dashboard(port=8080, no_browser=False, skip_init=False):
 
     start_server(port=port)
 
+
+SETUP_COMPLETED_KEY = "setup_completed"
 
 PLAN_DEFAULTS = {
     "max": ("max", 100.0, 1_000_000),
@@ -486,6 +493,9 @@ def cmd_init(start_dashboard=True):
                 print("  Run Claude Code at least once, then re-run init.", flush=True)
         except Exception as e:
             print(f"  (auto-discover skipped: {e})", flush=True)
+
+    # The wizard got to the end: the dashboard's first-run check reads this.
+    set_setting(conn, SETUP_COMPLETED_KEY, "1")
 
     print(flush=True)
     print("  Dashboard configured!", flush=True)

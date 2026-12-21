@@ -225,7 +225,30 @@ def score_work_timeline(exit_code, output):
     return OK, "ran without expected marker"
 
 
+def _is_install():
+    """True for an installed package, False for a maintainer checkout (same
+    test as check_researcher_staleness)."""
+    return not (REPO_DIR / ".git").exists()
+
+
+def _dashboard_not_running(status):
+    """(OK, why) when nothing answered on DASHBOARD and this is an install.
+
+    run_curl reports -1 for "could not connect". The pre-publish gate runs
+    from a checkout with the dashboard up, so there a missing dashboard stays
+    DOD; a user who runs `burnctl qa` without the dashboard serving has not
+    got a broken install.
+    """
+    if status == -1 and _is_install():
+        return OK, ("dashboard not running on " + DASHBOARD
+                    + " — start it with `burnctl dashboard` to run this check")
+    return None
+
+
 def score_api_health(status, body):
+    down = _dashboard_not_running(status)
+    if down:
+        return down
     if status != 200:
         return DOD, f"HTTP {status}"
     try:
@@ -245,6 +268,9 @@ def score_api_health(status, body):
 
 
 def score_api_stats(status, body):
+    down = _dashboard_not_running(status)
+    if down:
+        return down
     if status != 200:
         return DOD, f"HTTP {status}"
     try:
@@ -254,6 +280,8 @@ def score_api_stats(status, body):
     cost = data.get("total_cost_usd", 0)
     turns = data.get("total_turns", 0)
     if cost is None or cost <= 0:
+        if _is_install() and not turns:
+            return OK, "no usage recorded yet — run `burnctl scan` after using Claude Code"
         return DOD, f"total_cost_usd={cost} (expected > 0)"
     return WOW, f"${cost:,.2f} across {turns:,} turns"
 
@@ -307,6 +335,9 @@ def score_daily(exit_code, output):
 
 
 def score_api_projects(status, body):
+    down = _dashboard_not_running(status)
+    if down:
+        return down
     if status != 200:
         return DOD, f"HTTP {status}"
     try:

@@ -1,6 +1,6 @@
 {
   "name": "burnctl",
-  "version": "4.6.0",
+  "version": "4.6.1",
   "description": "Track and predict Claude Code usage before you hit limits. Finds waste patterns, generates CLAUDE.md fixes, measures impact. Local-only, zero pip deps.",
   "bin": {
     "burnctl": "bin/burnctl.js"

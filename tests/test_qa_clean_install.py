@@ -74,6 +74,51 @@ class TestQaChecksOnACleanInstall(unittest.TestCase):
         status, evidence = self.check("check_researcher_staleness")
         self.assertEqual(status, "DOD", evidence)
 
+    # The three dashboard checks fetch localhost:8080. An install that is not
+    # serving right now, or has recorded no usage yet, is not a broken install.
+
+    def score(self, call, checkout=False):
+        if checkout:
+            os.makedirs(os.path.join(self.tree, ".git"))
+        r = subprocess.run(
+            [sys.executable, "-c",
+             f"import json, daily_qa; print(json.dumps(daily_qa.{call}))"],
+            cwd=self.tree, env=_env(self.home),
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    NOT_SERVING = "(-1, '[url error: [Errno 61] Connection refused]')"
+    NO_USAGE = """(200, '{"total_cost_usd": 0, "total_turns": 0}')"""
+
+    def test_no_dashboard_running_does_not_fail_an_install(self):
+        for scorer in ("score_api_health", "score_api_stats",
+                       "score_api_projects"):
+            with self.subTest(scorer):
+                status, evidence = self.score(scorer + self.NOT_SERVING)
+                self.assertEqual(status, "OK", evidence)
+                self.assertIn("not running", evidence)
+
+    def test_no_dashboard_running_still_fails_a_checkout(self):
+        status, evidence = self.score("score_api_health" + self.NOT_SERVING,
+                                      checkout=True)
+        self.assertEqual(status, "DOD", evidence)
+
+    def test_a_dashboard_answering_badly_still_fails_an_install(self):
+        # Only "nothing is listening" is excused; a served error is a fault.
+        status, evidence = self.score("score_api_health(500, 'boom')")
+        self.assertEqual(status, "DOD", evidence)
+
+    def test_no_usage_yet_does_not_fail_an_install(self):
+        status, evidence = self.score("score_api_stats" + self.NO_USAGE)
+        self.assertEqual(status, "OK", evidence)
+        self.assertIn("no usage", evidence)
+
+    def test_no_usage_still_fails_a_checkout(self):
+        status, evidence = self.score("score_api_stats" + self.NO_USAGE,
+                                      checkout=True)
+        self.assertEqual(status, "DOD", evidence)
+
 
 if __name__ == "__main__":
     unittest.main()
