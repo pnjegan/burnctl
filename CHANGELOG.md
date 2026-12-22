@@ -4810,8 +4810,9 @@ not write it. Commit messages carry the detail; this is the index.
 ## v4.6.1 — What you will notice since 4.6.0 (2026-12-18)
 
 Written for someone who uses burnctl, not someone who reads its code. The
-commit-level record of the same work is the Session 62 entry above; this entry
-adds two repairs of its own (the setup wizard and `qa`, under Fixed).
+Session 62 entry above is the detailed record of most of the repairs. Four
+things came after it and are recorded here: the setup wizard, `qa` on a new
+install, naming your projects, and hints that named commands that do not exist.
 
 **Read this first — dollar figures saved before 4.6.1 used the old price
 table.** burnctl works out a cost when it scans a transcript and saves it. This
@@ -4819,7 +4820,7 @@ release corrects and extends the price table, but it does not go back over what
 is already saved: neither `scan` nor `scan --reprocess` recalculates a stored
 cost. So totals that include sessions scanned before you upgraded mix old and
 new prices, and a before/after comparison that straddles the upgrade can move
-for that reason alone. Sessions scanned from 4.6.1 on use the new table.
+for that reason alone. Usage scanned from 4.6.1 on uses the new table.
 
 ### Fixed
 
@@ -4830,29 +4831,48 @@ for that reason alone. Sessions scanned from 4.6.1 on use the new table.
   re-run with nothing typed replaced your answers with the defaults. A finished
   wizard is now remembered. If you were stuck in this loop it will ask one
   last time after you upgrade.
-  Why: the dashboard could not be started without answering again.
+  Why: the wizard ran on every start and then refused to start the dashboard,
+  naming itself, so it never opened.
   Files: `cli.py`, `tests/test_dashboard_start.py`.
-- **`burnctl qa` no longer reports a failed install (exit 2) on a new install
-  with nothing recorded yet.** Three of its checks read the dashboard on port 8080 and failed when it
-  simply was not running, or when nothing had been recorded yet. On an
-  installed copy those now show as notes telling you what to start. `qa` still
-  exits 1 while any check is only a note, as it always has; exit 2 is kept for
-  a real fault, including a dashboard that answers with an error.
+- **`burnctl qa` no longer fails (exit 2) on a new install with nothing
+  recorded yet.** Three of its checks read the dashboard on port 8080 and
+  failed when it was not running, or when nothing had been recorded; two more
+  needed files that an npm install did not have. On an installed copy these no
+  longer fail. `qa` still exits 1 while any check is less than a full pass, so
+  expect 1, not 0. It also still exits 2 once you have scanned sessions; see
+  Known Issues.
   Why: a first `qa` after `npm install` said the install was broken.
-  Files: `daily_qa.py`, `tests/test_qa_clean_install.py`.
-- **Prices.** `claude-fable-5-2` and seven other models that used to show as
-  unknown cost are priced; two cache-read prices that were wrong (Sonnet 5.5,
-  Mythos 5.1) are corrected; model names as Bedrock and other providers write
-  them are recognised. See the note at the top about figures already saved.
-- **A missing price no longer looks like a saving.** When burnctl cannot price
-  a request, reports now say "unknown" or mark a partial total with "?" instead
-  of quietly leaving it out, and a fix is no longer reported as confirmed when
-  one side of the comparison could not be priced (it says it cannot compare).
+  Files: `daily_qa.py`, `package.json`, `tools/check_banned_strings.py`,
+  `tests/test_qa_clean_install.py`.
+- **burnctl no longer sends you to commands that do not exist.** After skipping
+  an oversized transcript line, `scan` told you to run `burnctl doctor`; it now
+  says what was skipped, and that the rest of the file was scanned.
+  `work-timeline` told you to run `burnctl sync-daemon --start`; it now points
+  at `burnctl claude-ai`, which shows whether browser tracking is set up.
+  Why: the one next step on offer was a dead end.
+  Files: `scanner.py`, `work_timeline.py`, `tests/test_no_phantom_commands.py`.
+- **Prices.** `claude-fable-5-2` and seven other models are priced from the
+  published table. 4.6.0 did not list them and charged a stand-in rate instead:
+  an older Opus or Sonnet rate, with Fable and Mythos charged as Sonnet. Two
+  cache-read prices that were wrong (Sonnet 5.5, Mythos 5.1) are corrected, and
+  model names as Amazon Bedrock and Google Vertex write them are recognised.
+  Regional Bedrock ids (`us.`, `eu.`, `jp.`, `au.`) include Anthropic's 10%
+  regional premium. See the note at the
+  top about figures already saved.
+- **burnctl says so when it does not know a price.** 4.6.0 charged any model it
+  could not recognise at a Sonnet rate, with nothing to show it was a guess.
+  Such usage is now saved with no cost. `stats`, `realstory`, `subagent-audit`
+  and the story cards say "unknown" or mark a partial total with "?". Other
+  views (`statusline`, `block`, `daily`, `brief`, `why-limit`, `work-timeline`)
+  still count it as $0. Fix Tracker says it cannot compare rather
+  than calling a fix confirmed. A Claude model that is not in the table but has
+  Opus, Sonnet or Haiku in its name still gets an approximate family rate.
 - **The fix loop works from an npm install.** `fix start` crashed on Python
-  3.15; fix measurement read a database in whatever folder you were in; and
-  `fix apply` edited `~/.claude/CLAUDE.md` instead of the `CLAUDE.md` in your
-  project, because installed commands ran inside the package folder. Commands
-  now run in the folder you are in.
+  3.14 and later; `fix start` and `fix result` looked for a database inside the package
+  folder instead of opening yours; and `fix apply` edited
+  `~/.claude/CLAUDE.md` instead of the `CLAUDE.md` in your project. Installed
+  subcommands ran inside the package folder; they now run in the folder you
+  are in.
 - **burnctl opens the database you mean.** An empty placeholder file could hide
   your real database, and a mistyped `BURNCTL_DB` silently fell back to
   `~/.burnctl` and answered from there. It no longer falls back: you get the
@@ -4861,18 +4881,35 @@ for that reason alone. Sessions scanned from 4.6.1 on use the new table.
   there; a file that exists but is not a burnctl database is refused by name.
 - **Starting the dashboard leaves other programs alone.** It used to stop every
   `mcp_server.py` on the machine, including ones serving other projects. On a
-  first run it could also refuse to start as "already running", naming itself.
+  first run, after the wizard, it refused to start as "already running",
+  naming itself.
 - **Sessions that used sub-agents are counted properly.** Tool counts for a
-  session and its sub-agents had collapsed into one number, and waste detection
-  skipped every session that had delegated anything. Expect more floundering
-  and repeated-read findings than 4.6.0 showed, on sessions it used to pass
-  over. Tool counts already saved are not rewritten by upgrading.
+  session and its sub-agents had collapsed into one number, and two waste
+  checks, floundering and repeated reads, skipped every session that had
+  delegated anything. You may see more of those findings than 4.6.0 showed.
+  Tool counts are corrected on your next `scan` for transcripts still on disk.
+  Floundering and repeated-reads findings are not: a session already checked
+  is looked at again only when its transcript grows, so older sessions keep the
+  findings they have.
 
 ### Added
 
+- **Name your own projects in `~/.burnctl/projects.json`.** Sessions burnctl
+  cannot name are grouped as `Other`; `burnctl show-other` lists them. The file
+  maps a piece of the folder path to a name, for example
+  `{"myproject": "MyProject", "client-a": "ClientWork"}`. New scans use it at
+  once; run `burnctl scan --reprocess` to regroup what is already saved, for
+  transcripts still on disk. Set `BURNCTL_PROJECTS` to keep the file somewhere
+  else. A file that cannot be read is reported in one line and ignored, and the
+  scan carries on. The setup wizard and `show-other` now point here.
+  Why: outside the dashboard's Accounts page, naming a project meant editing
+  `config.py` inside the installed package, and an upgrade replaced those
+  edits; the hints pointed there.
+  Files: `db.py`, `cli.py`, `README.md`, `tests/test_user_project_map.py`.
 - **`burnctl rerun-audit`** — finds sub-agent work that was run again after a
-  compaction, so you can see what was paid for twice.
-- Tests for the two repairs above.
+  compaction, so you can see what was paid for twice. `waste` and the waste
+  pass after each `scan` record the same pattern.
+- Tests for the wizard, `qa`, project naming and command hints above.
 
 ### Removed
 
@@ -4884,15 +4921,15 @@ for that reason alone. Sessions scanned from 4.6.1 on use the new table.
   `setup_completed` to the settings table when it finishes, and the first-run
   check reads that before looking at the account name or the session count.
   Why: both inferences are also true of a user who has finished setup.
-- **`qa` excuses only "nothing is listening" and "nothing recorded yet", and
-  only on an installed copy.** In a checkout the same results still fail, so
+- **The dashboard checks in `qa` excuse only "could not connect" and "nothing
+  recorded yet", and only on an installed copy.** In a checkout both still fail, so
   the maintainer's pre-publish gate is unchanged.
   Why: the gate must not get easier to pass in order to make an install quiet.
 
 ### Known Issues / Not Done
 
-- Saved dollar figures and saved tool counts from before 4.6.1 are not
-  recalculated (see the top of this entry and the Session 62 entry).
+- Saved dollar figures from before 4.6.1 are not recalculated, and neither are
+  waste findings for transcripts that do not grow (see the top of this entry).
 - The dashboard was reported to show `v0.0.0`. It does not in an installed
   4.6.0 or 4.6.1 package: `--version`, the page header and `/api/health` all
   show the package version. `0.0.0` appears only when `package.json` is absent
@@ -4900,10 +4937,11 @@ for that reason alone. Sessions scanned from 4.6.1 on use the new table.
   shipped files is one such tree. Nothing was changed.
 - `qa` checks the published package (`npx burnctl@latest`), not the copy it
   was run from, and expects the dashboard on port 8080 specifically.
-- `qa` still exits 2 once an install has scanned sessions: its two
-  `work-timeline` checks treat any real timeline printed from a temp folder as
-  a leak of the maintainer's data, which was true when the database lived
-  inside the package and is not since 4.6.0 moved it to `~/.burnctl`. Measured
-  on an installed 4.6.1 after one scan; not changed here.
-- Not published, not tagged, not merged: `fix/r461-release` is local.
-- Carried forward from Session 62: everything under its Known Issues.
+- **`qa` exits 2 once sessions have been scanned, and this does not mean your
+  install is broken.** Its two `work-timeline` checks run the command from a
+  temp folder and fail if it shows a timeline, because that once meant it had
+  found the maintainer's data. Since 4.6.0 new databases live in `~/.burnctl`,
+  so from any folder the command correctly shows your own sessions. Not changed
+  here.
+- Carried forward from Session 62: its Known Issues, except that F5 has since
+  been merged and the `v4.6.0` tag now exists.
