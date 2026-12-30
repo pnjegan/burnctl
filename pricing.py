@@ -33,7 +33,9 @@ SOURCE = (
     "better-sourced of the two tables this file reconciles. "
     "The entries marked 2026-12-17 in PRICES, the regional Bedrock premium and "
     "two corrected cache reads (Sonnet 5.5, Mythos 5.1) were read that day from "
-    "https://platform.claude.com/docs/en/about-claude/pricing.md"
+    "https://platform.claude.com/docs/en/about-claude/pricing.md. "
+    "The entries marked 2026-12-30 (Opus 5.6, Sonnet 5.6) were read that day "
+    "from https://platform.claude.com/docs/en/about-claude/pricing"
 )
 
 SOURCE_DATE = "2026-11-11"
@@ -80,6 +82,18 @@ PRICES = {
     "claude-opus-4":     {"input": 15.00, "output": 75.00},
     "claude-sonnet-4-5": {"input": 3.00,  "output": 15.00},
     "claude-sonnet-4":   {"input": 3.00,  "output": 15.00},
+
+    # Read 2026-12-30 from
+    # https://platform.claude.com/docs/en/about-claude/pricing
+    # USD per MTok, as printed:
+    #               input   5m write  1h write  cache read  output
+    #   Opus 5.6    $4      $5        $8        $0.20       $20
+    #   Sonnet 5.6  $2      $2.50     $4        $0.10       $10
+    # Before this, both fell to LEGACY_FAMILY_PRICING (opus 15/75, sonnet 3/15)
+    # and were labelled family-approx. The reads are 0.05x input, so both also
+    # have a CACHE_READ entry.
+    "claude-opus-5-6":   {"input": 4.00,  "output": 20.00},
+    "claude-sonnet-5-6": {"input": 2.00,  "output": 10.00},
 }
 
 # Cache-read rates that are published per model rather than as a multiple of
@@ -96,6 +110,9 @@ CACHE_READ = {
     "claude-sonnet-5-5": 0.10,
     "claude-mythos-5-1": 0.25,
     "claude-fable-5-1":  0.25,
+    # Read 2026-12-30, same page and URL as the 2026-12-30 PRICES entries.
+    "claude-opus-5-6":   0.20,
+    "claude-sonnet-5-6": 0.10,
 }
 
 # Fallback multipliers, applied to a model's INPUT rate when CACHE_READ has no
