@@ -4810,9 +4810,10 @@ not write it. Commit messages carry the detail; this is the index.
 ## v4.6.1 — What you will notice since 4.6.0 (2026-12-18)
 
 Written for someone who uses burnctl, not someone who reads its code. The
-Session 62 entry above is the detailed record of most of the repairs. Four
+Session 62 entry above is the detailed record of most of the repairs. Five
 things came after it and are recorded here: the setup wizard, `qa` on a new
-install, naming your projects, and hints that named commands that do not exist.
+install, naming your projects, hints that named commands that do not exist,
+and prices for Opus 5.6 and Sonnet 5.6.
 
 **Read this first — dollar figures saved before 4.6.1 used the old price
 table.** burnctl works out a cost when it scans a transcript and saves it. This
@@ -4824,13 +4825,16 @@ for that reason alone. Usage scanned from 4.6.1 on uses the new table.
 
 ### Fixed
 
-- **The setup wizard asks once.** If you pressed Enter at the account-name
-  question, burnctl saved "Personal (Max)" — the same name an account has
-  before any setup — and so ran the wizard again on every start. The same
-  happened if you answered before any Claude Code session existed, and a
-  re-run with nothing typed replaced your answers with the defaults. A finished
-  wizard is now remembered. If you were stuck in this loop it will ask one
-  last time after you upgrade.
+- **The setup wizard asks once.** If you were on the Max plan and pressed
+  Enter at the account-name question, burnctl saved "Personal (Max)", the
+  same name an account has before any setup, and so ran the wizard again on
+  every start. The same happened if you answered before any Claude Code
+  session existed, and each of those automatic re-runs, answered with Enter,
+  replaced your answers with the defaults. A finished wizard is now
+  remembered, so the dashboard does not start it again. If you were stuck in
+  this loop it will ask one last time after you upgrade. Running `burnctl
+  init` yourself still runs the wizard, and pressing Enter there still saves
+  the defaults over your answers.
   Why: the wizard ran on every start and then refused to start the dashboard,
   naming itself, so it never opened.
   Files: `cli.py`, `tests/test_dashboard_start.py`.
@@ -4850,21 +4854,39 @@ for that reason alone. Usage scanned from 4.6.1 on uses the new table.
   `work-timeline` told you to run `burnctl sync-daemon --start`; it now points
   at `burnctl claude-ai`, which shows whether browser tracking is set up.
   Why: the one next step on offer was a dead end.
-  Files: `scanner.py`, `work_timeline.py`, `tests/test_no_phantom_commands.py`.
-- **Prices.** `claude-fable-5-2` and seven other models are priced from the
-  published table. 4.6.0 did not list them and charged a stand-in rate instead:
-  an older Opus or Sonnet rate, with Fable and Mythos charged as Sonnet. Two
-  cache-read prices that were wrong (Sonnet 5.5, Mythos 5.1) are corrected, and
-  model names as Amazon Bedrock and Google Vertex write them are recognised.
-  Regional Bedrock ids (`us.`, `eu.`, `jp.`, `au.`) include Anthropic's 10%
-  regional premium. See the note at the
-  top about figures already saved.
+  Files: `scanner.py`, `work_timeline.py`, `tests/test_no_phantom_commands.py`,
+  `tests/test_scan_summary.py`.
+- **Prices.** `claude-fable-5-2`, `claude-opus-5-6`, `claude-sonnet-5-6` and
+  seven other models are priced from the published table. 4.6.0 did not list
+  them and charged a stand-in rate instead: an older Opus or Sonnet rate, with
+  Fable and Mythos charged as Sonnet. Two cache-read prices that were wrong
+  (Sonnet 5.5, Mythos 5.1) are corrected, and model names as Amazon Bedrock
+  and Google Vertex write them are recognised. Regional Bedrock ids (`us.`,
+  `eu.`, `jp.`, `au.`) include Anthropic's 10% regional premium for Claude 4.5
+  and later models; Opus 4.1, Opus 4 and Sonnet 4 have none. See the note at
+  the top about figures already saved.
+- **Opus 5.6 and Sonnet 5.6 cost what Anthropic charges.** Both were charged
+  the old Opus and Sonnet rates. For Opus 5.6 that was 3.75 times the real
+  input and output price ($15 and $75 per million tokens, against $4 and $20)
+  and 7.5 times the cache-read price ($1.50 against $0.20). For Sonnet 5.6 it
+  was 1.5 times ($3 and $15, against $2 and $10) and 3 times on cache reads
+  ($0.30 against $0.10). Sessions with these models that were scanned before
+  you upgrade keep the old, higher figure: we checked, and neither `scan`,
+  `scan --reprocess`, nor scanning the same transcripts again changes it.
+  There is no command that recalculates them. To get exact figures you would
+  have to start a new database, for example by setting `BURNCTL_DB` to a new
+  file and running `burnctl scan`; that recounts only transcripts still on
+  disk, and carries nothing else over from the old database.
+  Why: the two newest models showed more than their real cost, Opus 5.6
+  several times more.
+  Files: `pricing.py`, `tests/test_f3a_missing_prices.py`.
 - **burnctl says so when it does not know a price.** 4.6.0 charged any model it
   could not recognise at a Sonnet rate, with nothing to show it was a guess.
   Such usage is now saved with no cost. `stats`, `realstory`, `subagent-audit`
   and the story cards say "unknown" or mark a partial total with "?". Other
-  views (`statusline`, `block`, `daily`, `brief`, `why-limit`, `work-timeline`)
-  still count it as $0. Fix Tracker says it cannot compare rather
+  views still count it as $0 with no mark, among them the dashboard's totals
+  and project costs, `statusline`, `block`, `daily`, `brief`, `why-limit` and
+  `work-timeline`. Fix Tracker says it cannot compare rather
   than calling a fix confirmed. A Claude model that is not in the table but has
   Opus, Sonnet or Haiku in its name still gets an approximate family rate.
 - **The fix loop works from an npm install.** `fix start` crashed on Python
@@ -4905,11 +4927,13 @@ for that reason alone. Usage scanned from 4.6.1 on uses the new table.
   Why: outside the dashboard's Accounts page, naming a project meant editing
   `config.py` inside the installed package, and an upgrade replaced those
   edits; the hints pointed there.
-  Files: `db.py`, `cli.py`, `README.md`, `tests/test_user_project_map.py`.
+  Files: `db.py`, `cli.py`, `README.md`, `conftest.py`,
+  `tests/test_user_project_map.py`.
 - **`burnctl rerun-audit`** — finds sub-agent work that was run again after a
   compaction, so you can see what was paid for twice. `waste` and the waste
   pass after each `scan` record the same pattern.
-- Tests for the wizard, `qa`, project naming and command hints above.
+- Tests for the wizard, `qa`, project naming, command hints and the Opus 5.6
+  and Sonnet 5.6 prices above.
 
 ### Removed
 
