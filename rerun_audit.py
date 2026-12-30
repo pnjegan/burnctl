@@ -162,7 +162,7 @@ def _safe_label(text):
     """A short label safe to print, or "" if nothing survives.
 
     The spawn `description` is free-form text composed next to whatever the
-    user is working on. A review printed `/Users/alice/carelink/.env` and a
+    user is working on. A review printed `/Users/alice/myproject/.env` and a
     string containing an SSN straight out of this field, while the function's
     own docstring claimed it printed no paths. Rather than trust the field,
     each whitespace-separated token is dropped if it contains a path
