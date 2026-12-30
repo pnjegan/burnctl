@@ -4871,14 +4871,17 @@ for that reason alone. Usage scanned from 4.6.1 on uses the new table.
   and 7.5 times the cache-read price ($1.50 against $0.20). For Sonnet 5.6 it
   was 1.5 times ($3 and $15, against $2 and $10) and 3 times on cache reads
   ($0.30 against $0.10). Sessions with these models that were scanned before
-  you upgrade keep the old, higher figure: we checked, and neither `scan`,
+  you upgrade keep the old figure. That is higher in almost every case, but
+  the old table charged Sonnet 5.6 one-hour cache writes at $3.75 against a
+  real $4, so a Sonnet 5.6 request that was mostly a one-hour cache write was
+  stored slightly low. We checked, and neither `scan`,
   `scan --reprocess`, nor scanning the same transcripts again changes it.
   There is no command that recalculates them. To get exact figures you would
   have to start a new database, for example by setting `BURNCTL_DB` to a new
   file and running `burnctl scan`; that recounts only transcripts still on
   disk, and carries nothing else over from the old database.
-  Why: the two newest models showed more than their real cost, Opus 5.6
-  several times more.
+  Why: the two newest models usually showed more than their real cost, Opus
+  5.6 several times more.
   Files: `pricing.py`, `tests/test_f3a_missing_prices.py`.
 - **burnctl says so when it does not know a price.** 4.6.0 charged any model it
   could not recognise at a Sonnet rate, with nothing to show it was a guess.
