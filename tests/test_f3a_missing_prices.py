@@ -86,6 +86,13 @@ class EveryModelOnThePricingPageIsListed(unittest.TestCase):
         "claude-haiku-5-5":  (0.10, 0.125, 0.20, 0.01, 0.50),
         "claude-haiku-4-5":  (1.00, 1.25, 2.00, 0.10, 5.00),
     }
+    # Read 2026-12-30 from the same page. Before this, both fell to the legacy
+    # family table: opus-5-6 at 15/75 (cache read 1.50), sonnet-5-6 at 3/15
+    # (cache read 0.30), labelled family-approx.
+    ADDED_2026_12_30 = {
+        "claude-opus-5-6":   (4.00, 5.00, 8.00, 0.20, 20.00),
+        "claude-sonnet-5-6": (2.00, 2.50, 4.00, 0.10, 10.00),
+    }
     FIELDS = ("input", "cache_5m", "cache_1h", "cache_read", "output")
 
     def check(self, table):
@@ -101,8 +108,29 @@ class EveryModelOnThePricingPageIsListed(unittest.TestCase):
     def test_models_already_listed(self):
         self.check(self.LISTED)
 
+    def test_models_added_2026_12_30(self):
+        self.check(self.ADDED_2026_12_30)
+
     def test_the_table_is_exactly_the_page(self):
-        self.assertEqual(set(pricing.PRICES), set(self.ADDED) | set(self.LISTED))
+        self.assertEqual(set(pricing.PRICES),
+                         set(self.ADDED) | set(self.LISTED)
+                         | set(self.ADDED_2026_12_30))
+
+    def test_the_scanner_labels_the_newest_two_exact(self):
+        """scanner.compute_cost must price both from pricing.py, not the
+        family table. One million of each of the five token kinds."""
+        for raw, family, usd in (
+                ("claude-opus-5-6", "claude-opus", 4 + 20 + 0.20 + 5 + 8),
+                ("claude-sonnet-5-6", "claude-sonnet", 2 + 10 + 0.10 + 2.5 + 4)):
+            with self.subTest(raw=raw):
+                cost, source = scanner.compute_cost(
+                    family, M, M, M, 2 * M, model_raw=raw,
+                    cache_5m=M, cache_1h=M)
+                self.assertEqual(source, "transcript-exact")
+                self.assertAlmostEqual(cost, usd, places=6)
+
+    def test_source_records_the_2026_12_30_read(self):
+        self.assertIn("2026-12-30", pricing.SOURCE)
 
     def test_dated_ids_reach_them(self):
         for raw, want in (
