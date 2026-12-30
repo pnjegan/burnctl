@@ -177,7 +177,15 @@ _SEED = {"claudemd-audit": _seed_claude_md}
 def _run_command_corrupt(cmd):
     """Run one command in a fresh shipped tree whose data/usage.db is garbage.
     Returns (cmd, returncode, traceback?, combined output)."""
+    return _run_command_corrupt_with_root(cmd)[:4]
+
+
+def _run_command_corrupt_with_root(cmd):
+    """Same run as _run_command_corrupt, plus the sandbox root it ran in.
+    Returns (cmd, returncode, traceback?, combined output, root, realpath(root)),
+    the root pair captured before cleanup removes the directory."""
     tmp, home = _build_shipped_tree()
+    root, real_root = tmp, os.path.realpath(tmp)
     try:
         os.makedirs(os.path.join(tmp, "data"), exist_ok=True)
         with open(os.path.join(tmp, "data", "usage.db"), "wb") as fh:
@@ -201,7 +209,8 @@ def _run_command_corrupt(cmd):
                     e.stdout, bytes) else (e.stdout or "")
                 err = (e.stderr or b"").decode("utf-8", "replace") if isinstance(
                     e.stderr, bytes) else (e.stderr or "")
-        return (cmd, rc, "Traceback (most recent call last)" in err, out + err)
+        return (cmd, rc, "Traceback (most recent call last)" in err, out + err,
+                root, real_root)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
